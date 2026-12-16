@@ -1,6 +1,6 @@
 // Reclaim - Electron main: window, tray with free space, weekly scan, low-space alert, cleaning to the Recycle Bin,
 // phone notifications (ntfy) and the phone remote (remote.js), self-update from GitHub releases.
-const { app, BrowserWindow, ipcMain, Tray, Menu, nativeImage, Notification, shell, dialog } = require('electron');
+const { app, BrowserWindow, ipcMain, Tray, Menu, nativeImage, Notification, shell, dialog, screen } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const https = require('https');
@@ -27,8 +27,9 @@ const fmt = b => b >= GB ? (b / GB).toFixed(b >= 10 * GB ? 0 : 1) + 'GB' : b >= 
 function send(ch, v) { if (win && !win.isDestroyed()) win.webContents.send(ch, v); }
 
 function createWindow() {
+  const wa = screen.getPrimaryDisplay().workAreaSize; // never bigger than the screen
   win = new BrowserWindow({
-    width: 1180, height: 780, minWidth: 820, minHeight: 600, show: !hidden, backgroundColor: '#202020',
+    width: Math.min(1180, wa.width - 40), height: Math.min(780, wa.height - 40), minWidth: Math.min(820, wa.width), minHeight: Math.min(560, wa.height), show: !hidden, backgroundColor: '#202020',
     title: 'Reclaim', icon: path.join(ICONS, 'app.png'), autoHideMenuBar: true,
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true },
   });

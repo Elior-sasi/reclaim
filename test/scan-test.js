@@ -19,6 +19,8 @@ mk(path.join(local, 'Temp', 'olddir', 'a.bin'), 2 * MB, old);
 mk(path.join(local, 'Temp', 'fresh.tmp'), 5 * MB); // in use today - must be left alone
 mk(path.join(local, 'CrashDumps', 'app.exe.123.dmp'), 4 * MB);
 mk(path.join(local, 'npm-cache', '_cacache', 'x'), 1 * MB);
+mk(path.join(local, 'CrashDumps', 'tiny.dmp'), 0);
+mk(path.join(roaming, 'x', 'y'), 0);
 mk(path.join(home, 'Downloads', 'model.tmp'), 6 * MB, old);
 mk(path.join(home, 'Downloads', 'film.mkv'), 9 * MB, old); // a real file - never touched
 mk(path.join(home, 'Downloads', 'now.crdownload'), 1 * MB); // still downloading
@@ -42,6 +44,8 @@ process.env.RECLAIM_INSTALLED = JSON.stringify([{ name: 'Recut', publisher: '××
 
 const { scan, inside } = require('../scan');
 (async () => {
+  mk(path.join(home, 'Downloads', 'tiny.tmp'), 2048, old);
+  mk(path.join(local, 'pip', 'Cache', 'x'), 2048);
   const r = await scan({ protected: [path.join(local, 'Protected')] });
   const by = id => r.items.find(i => i.id === id);
   const show = r.items.map(i => `${i.id}  ${(i.size / MB).toFixed(1)}MB  safe=${i.safe}  ${i.targets.length} targets`);
@@ -53,10 +57,11 @@ const { scan, inside } = require('../scan');
   assert(!temp.targets.some(t => t.endsWith('fresh.tmp')), 'fresh temp file left alone');
 
   const stuck = by('stuck');
-  assert(stuck && stuck.targets.length === 1 && stuck.targets[0].endsWith('model.tmp'), 'only the old stuck download');
+  assert(stuck && stuck.targets.length === 2 && stuck.targets[0].endsWith('model.tmp'), 'only the old stuck download');
   assert(!r.items.some(i => i.targets.some(t => t.endsWith('film.mkv'))), 'real files never listed');
 
   assert.strictEqual(by('crash').size, 4 * MB, 'crash dumps');
+  assert(!by('cache:pip'), 'an item under 1MB is not shown');
   assert.strictEqual(by('cache:npm').size, 1 * MB, 'npm cache');
 
   const lm = by('left:LM Studio');

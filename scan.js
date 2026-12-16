@@ -276,7 +276,7 @@ async function scan(options = {}) {
       it.size = kept.reduce((a, m) => a + m.size, 0);
     }
   }
-  const out = items.filter(it => it.kind === 'bin' || (it.targets.length && it.size > 0));
+  const out = items.filter(it => it.kind === 'bin' || (it.targets.length && it.size >= (opt.minItemBytes != null ? opt.minItemBytes : 1024 * 1024))); // under 1MB is not worth a button
   return { at: Date.now(), items: out, disk: await disk() };
 }
 
