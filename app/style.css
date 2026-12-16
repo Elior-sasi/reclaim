@@ -2,13 +2,13 @@
 @font-face { font-family: Heebo; font-weight: 100 900; src: url(../node_modules/@fontsource-variable/heebo/files/heebo-latin-wght-normal.woff2) format('woff2'); }
 :root {
   --bg: #202020; --side: #1b1b1b; --card: #2b2b2b; --card2: #323232; --line: #3d3d3d; --text: #f5f5f5; --sub: #c4c4c4;
-  --accent: #3ccf8e; --on-accent: #062818; --safe-bg: #1f4a33; --safe: #a6f0c9; --warn-bg: #54400f; --warn: #ffd98a;
+  --accent: #ffa64d; --on-accent: #2b1400; --safe-bg: #1f4a33; --safe: #a6f0c9; --warn-bg: #3a3a3a; --warn: #f0f0f0;
   --used: #6d9cff; --free: #5a5a5a; --danger: #ff8a80; --focus: #ffd54a;
   font-size: 17px;
 }
 @media (prefers-color-scheme: light) {
   :root { --bg: #f3f3f3; --side: #ebebeb; --card: #ffffff; --card2: #f7f7f7; --line: #c9c9c9; --text: #141414; --sub: #454545;
-    --accent: #0b7a48; --on-accent: #ffffff; --safe-bg: #d6f5e4; --safe: #0a5a35; --warn-bg: #fff0c7; --warn: #6b4a00;
+    --accent: #b85300; --on-accent: #ffffff; --safe-bg: #d6f5e4; --safe: #0a5a35; --warn-bg: #e2e2e2; --warn: #1f1f1f;
     --used: #2f63d6; --free: #c9c9c9; --danger: #b3261e; --focus: #0b57d0; }
 }
 @media (prefers-contrast: more) { :root { --line: #8a8a8a; --sub: var(--text); } }
@@ -51,7 +51,7 @@ p.sub, .sub { color: var(--sub); }
 .card .n { font-size: 34px; font-weight: 700; line-height: 1.1; }
 .card .acts { display: flex; gap: 10px; margin-top: 10px; flex-wrap: wrap; }
 .tag { display: inline-block; font-size: 15px; padding: 3px 12px; border-radius: 20px; background: var(--safe-bg); color: var(--safe); font-weight: 500; }
-.tag.warn { background: var(--warn-bg); color: var(--warn); }
+.tag.warn { background: var(--warn-bg); color: var(--warn); border: 1px dashed var(--sub); }
 .list { background: var(--card); border: 1px solid var(--line); border-radius: 12px; margin-top: 14px; }
 .list h3 { font-size: 16px; color: var(--sub); font-weight: 500; margin: 0; padding: 16px 18px 6px; display: flex; gap: 8px; align-items: center; }
 .it { display: flex; gap: 16px; align-items: center; padding: 14px 18px; border-top: 1px solid var(--line); min-height: 64px; }

@@ -10,8 +10,8 @@
 <link rel="apple-touch-icon" href="/icon.png">
 <title>Reclaim</title>
 <style>
-:root { --bg:#1a1a1a; --card:#2a2a2a; --line:#444; --text:#f5f5f5; --sub:#c8c8c8; --accent:#3ccf8e; --on:#062818; --used:#6d9cff; --free:#5a5a5a; --safe-bg:#1f4a33; --safe:#a6f0c9; --warn-bg:#54400f; --warn:#ffd98a; --focus:#ffd54a; }
-@media (prefers-color-scheme: light) { :root { --bg:#f2f2f2; --card:#fff; --line:#c4c4c4; --text:#141414; --sub:#444; --accent:#0b7a48; --on:#fff; --used:#2f63d6; --free:#ccc; --safe-bg:#d6f5e4; --safe:#0a5a35; --warn-bg:#fff0c7; --warn:#6b4a00; --focus:#0b57d0; } }
+:root { --bg:#1a1a1a; --card:#2a2a2a; --line:#444; --text:#f5f5f5; --sub:#c8c8c8; --accent:#ffa64d; --on:#2b1400; --used:#6d9cff; --free:#5a5a5a; --safe-bg:#1f4a33; --safe:#a6f0c9; --warn-bg:#3a3a3a; --warn:#f0f0f0; --focus:#ffd54a; }
+@media (prefers-color-scheme: light) { :root { --bg:#f2f2f2; --card:#fff; --line:#c4c4c4; --text:#141414; --sub:#444; --accent:#b85300; --on:#fff; --used:#2f63d6; --free:#ccc; --safe-bg:#d6f5e4; --safe:#0a5a35; --warn-bg:#e2e2e2; --warn:#1f1f1f; --focus:#0b57d0; } }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
 * { box-sizing: border-box; }
 body { margin: 0; font-family: -apple-system, system-ui, sans-serif; font-size: 1.0625rem; background: var(--bg); color: var(--text); padding: max(16px, env(safe-area-inset-top)) 16px max(24px, env(safe-area-inset-bottom)); line-height: 1.45; -webkit-text-size-adjust: 100%; }
@@ -25,7 +25,7 @@ h1 { font-size: 1.6rem; margin: 4px 0 2px; }
 .t { font-size: 1.15rem; font-weight: 600; }
 .n { font-size: 1.6rem; font-weight: 700; }
 .tag { display: inline-block; font-size: 0.9rem; padding: 2px 10px; border-radius: 20px; background: var(--safe-bg); color: var(--safe); font-weight: 600; margin-top: 6px; }
-.tag.warn { background: var(--warn-bg); color: var(--warn); }
+.tag.warn { background: var(--warn-bg); color: var(--warn); border: 1px dashed var(--sub); }
 button { font: inherit; font-weight: 600; width: 100%; min-height: 52px; border-radius: 12px; border: 1px solid var(--line); background: var(--card); color: var(--text); margin-top: 12px; }
 button.pri { background: var(--accent); color: var(--on); border-color: var(--accent); }
 button[disabled] { opacity: .55; }
