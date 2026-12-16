@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self'; script-src 'self'">
+<title>Reclaim</title>
+<link rel="stylesheet" href="../node_modules/@tabler/icons-webfont/dist/tabler-icons.min.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="shell">
+  <nav class="side" aria-label="תפריט ראשי">
+    <div class="brand"><img src="../build/icons/app.png" alt="">Reclaim</div>
+    <button data-tab="clean" aria-current="page"><i class="ti ti-sparkles" aria-hidden="true"></i>ניקוי</button>
+    <button data-tab="sched"><i class="ti ti-calendar-time" aria-hidden="true"></i>תזמון והתראות</button>
+    <button data-tab="phone"><i class="ti ti-device-mobile" aria-hidden="true"></i>טלפון</button>
+    <div class="grow"></div>
+    <button data-tab="settings"><i class="ti ti-settings" aria-hidden="true"></i>הגדרות</button>
+  </nav>
+  <main id="main" tabindex="-1"></main>
+</div>
+<div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+<script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,54 @@
+{
+  "name": "reclaim",
+  "version": "1.0.0",
+  "description": "מוצא קבצי זבל ומפנה מקום במחשב",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "test": "node test/scan-test.js"
+  },
+  "author": "אליאור מצליח סאסי",
+  "productName": "Reclaim",
+  "devDependencies": {
+    "electron": "^45.7.0",
+    "electron-builder": "^26.18.0"
+  },
+  "dependencies": {
+    "@fontsource-variable/heebo": "^5.3.0",
+    "@tabler/icons-webfont": "^3.35.0",
+    "electron-updater": "^6.8.11",
+    "qrcode": "^1.5.4"
+  },
+  "build": {
+    "appId": "il.eliorsasi.reclaim",
+    "productName": "Reclaim",
+    "files": [
+      "main.js",
+      "preload.js",
+      "scan.js",
+      "remote.js",
+      "app/**",
+      "build/icons/**",
+      "node_modules/@fontsource-variable/heebo/**",
+      "node_modules/@tabler/icons-webfont/dist/**"
+    ],
+    "win": {
+      "target": [{ "target": "nsis", "arch": ["x64"] }],
+      "icon": "build/icon.ico"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Reclaim",
+      "artifactName": "Reclaim-Setup.exe",
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico",
+      "uninstallDisplayName": "Reclaim"
+    },
+    "publish": [{ "provider": "github", "owner": "Elior-sasi", "repo": "reclaim", "releaseType": "release" }],
+    "compression": "normal"
+  },
+  "repository": { "type": "git", "url": "https://github.com/Elior-sasi/reclaim.git" }
+}
