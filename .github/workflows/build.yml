@@ -38,7 +38,22 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: npx electron-builder --win --x64 --publish never
-      - name: Publish the release (the app updates from it)
+      - name: Install the built app (silent)
+        shell: pwsh
+        run: |
+          $p = Start-Process .\dist\Reclaim-Setup.exe -ArgumentList "/S" -PassThru
+          $p.WaitForExit()
+          if (!(Test-Path "$env:LOCALAPPDATA\Programs\reclaim\Reclaim.exe")) { Get-ChildItem "$env:LOCALAPPDATA\Programs"; throw "not installed" }
+      - name: End-to-end test of the installed app (plant junk, scan, clean, check)
+        shell: pwsh
+        run: ./test/e2e.ps1
+      - name: Screenshots of the real window
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: shots
+          path: ${{ runner.temp }}/shots
+      - name: Publish the release (only after every test passed - the app updates from it)
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -46,17 +61,12 @@ jobs:
           $v = (Get-Content package.json | ConvertFrom-Json).version
           if (!(Test-Path dist\latest.yml)) { Get-ChildItem dist; throw "dist\latest.yml is missing" }
           gh release create "v$v" dist\Reclaim-Setup.exe dist\Reclaim-Setup.exe.blockmap dist\latest.yml --repo ${{ github.repository }} --title "Reclaim $v" --notes "Reclaim $v" --target ${{ github.sha }} --latest
-      - name: Installer smoke test (silent install, start, uninstall)
+      - name: Uninstall works
         shell: pwsh
         run: |
-          $p = Start-Process .\dist\Reclaim-Setup.exe -ArgumentList "/S" -PassThru
-          $p.WaitForExit()
-          $exe = "$env:LOCALAPPDATA\Programs\reclaim\Reclaim.exe"
-          if (!(Test-Path $exe)) { Get-ChildItem "$env:LOCALAPPDATA\Programs"; throw "not installed" }
-          $a = Start-Process $exe -PassThru
-          Start-Sleep 15
-          if ($a.HasExited) { throw "app exited right after start" }
           Get-Process Reclaim -ErrorAction SilentlyContinue | Stop-Process -Force
           $u = Get-ChildItem "$env:LOCALAPPDATA\Programs\reclaim" -Filter "Uninstall*.exe" | Select-Object -First 1
-          if ($u) { Start-Process $u.FullName -ArgumentList "/S" -Wait }
-          Write-Host "INSTALLER SMOKE OK"
+          Start-Process $u.FullName -ArgumentList "/S" -Wait
+          Start-Sleep 5
+          if (Test-Path "$env:LOCALAPPDATA\Programs\reclaim\Reclaim.exe") { throw "still installed" }
+          Write-Host "UNINSTALL OK"
