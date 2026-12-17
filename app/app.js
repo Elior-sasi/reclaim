@@ -19,7 +19,7 @@ const CATS = {
   thumbs: { t: 'תמונות ממוזערות', icon: 'ti-photo', desc: 'מטמון התמונות הממוזערות של Windows', deep: 1 },
   winupd: { t: 'Windows', icon: 'ti-brand-windows', desc: 'שאריות עדכונים ומטמון גופנים - דורש אישור מנהל', deep: 1 },
 };
-const PHASES = { walk: 'עובר על כל התיקיות', duplicates: 'משווה תוכן של קבצים', caches: 'בודק מטמונים', ai: 'בודק אילו כלים משתמשים במודלים' };
+const PHASES = { mft: 'קורא את הדיסק', walk: 'עובר על כל התיקיות', duplicates: 'משווה תוכן של קבצים', caches: 'בודק מטמונים', ai: 'בודק אילו כלים משתמשים במודלים' };
 
 // small DOM builder - text always goes in as text, never as HTML
 function h(tag, attrs, ...kids) {
@@ -99,7 +99,7 @@ function viewProgress() {
   const p = deepProg || { phase: 'walk', files: 0, bytes: 0 };
   const known = p.of > 0 && p.phase !== 'walk';
   return h('section', { class: 'prog', 'aria-label': 'התקדמות הסריקה העמוקה' },
-    h('div', { class: 'row' }, icon('ti-loader-2 spin'), h('b', null, PHASES[p.phase] || 'סורק'), h('span', { class: 'sub push' }, `${(p.files || 0).toLocaleString('he-IL')} קבצים · ${fmt(p.bytes || 0)} · ${Math.round((p.ms || 0) / 1000)} שניות`)),
+    h('div', { class: 'row' }, icon('ti-loader-2 spin'), h('b', null, (PHASES[p.phase] || 'סורק') + (known ? ` · ${p.i.toLocaleString('he-IL')} מתוך ${p.of.toLocaleString('he-IL')}` : '')), h('span', { class: 'sub push' }, `${(p.files || 0).toLocaleString('he-IL')} קבצים · ${fmt(p.bytes || 0)} · ${Math.round((p.ms || 0) / 1000)} שניות`)),
     h('div', { class: 'pbar' + (known ? '' : ' ind'), role: 'progressbar', 'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-valuenow': known ? Math.round(p.i / p.of * 100) : null, 'aria-label': PHASES[p.phase] || 'סורק' },
       h('span', { style: known ? `width:${Math.round(p.i / p.of * 100)}%` : '' })),
     p.at ? h('div', { class: 'at' }, p.at) : null,

@@ -201,15 +201,15 @@ async function duplicates(files, ctx) {
   const bySize = new Map();
   for (const f of files) { if (!bySize.has(f.size)) bySize.set(f.size, []); bySize.get(f.size).push(f); }
   const groups = [];
-  const run = limiter(6);
+  const run = limiter(12); // file reads in flight - groups are worked on side by side, not one after another
   const cands = [...bySize.values()].filter(g => g.length > 1);
   let done = 0;
-  for (const g of cands) {
-    if (ctx.cancelled()) break;
+  await Promise.all(cands.map(async g => {
+    if (ctx.cancelled()) return;
     const quick = new Map();
     await Promise.all(g.map(f => run(async () => { const k = await hashFile(f.p, f.size, false); if (k) (quick.get(k) || quick.set(k, []).get(k)).push(f); })));
     for (const q of quick.values()) {
-      if (q.length < 2) continue;
+      if (q.length < 2 || ctx.cancelled()) continue;
       const fullM = new Map();
       await Promise.all(q.map(f => run(async () => {
         const k = f.size > 512 * MB ? await sampledHash(f.p, f.size) : await hashFile(f.p, f.size, true);
@@ -218,7 +218,7 @@ async function duplicates(files, ctx) {
       for (const [k, list] of fullM) if (list.length > 1) groups.push({ k, list });
     }
     ctx.phase('duplicates', ++done, cands.length);
-  }
+  }));
   // which copy stays: not in Downloads / Desktop / Temp, then the oldest
   const loose = p => /[\\/](downloads|desktop|temp|tmp)[\\/]/i.test(p) ? 1 : 0;
   return groups.map(({ k, list }) => {
