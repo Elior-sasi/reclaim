@@ -170,7 +170,7 @@ function drawMap() {
   const leaf = (r, color) => {
     if (r.w < 0.7 || r.h < 0.7) return;
     const gr = g.createRadialGradient(r.x + r.w * 0.3, r.y + r.h * 0.3, 0, r.x + r.w * 0.5, r.y + r.h * 0.5, Math.max(r.w, r.h) * 0.75);
-    gr.addColorStop(0, shade(color, 0.55)); gr.addColorStop(0.55, color); gr.addColorStop(1, shade(color, -0.55));
+    gr.addColorStop(0, shade(color, 0.5)); gr.addColorStop(0.6, color); gr.addColorStop(1, shade(color, -0.4));
     g.fillStyle = gr; g.fillRect(r.x, r.y, r.w, r.h);
   };
   const dim = k => M.hl && k !== M.hl;
@@ -178,18 +178,18 @@ function drawMap() {
     for (const r of squarify(sortKids(n), x, y, w, hh)) {
       const c = r.c, ch = chain.concat(c);
       RECTS.push({ x: r.x, y: r.y, w: r.w, h: r.h, n: c, chain: ch, depth });
-      if (c.d && c.c && r.w > 6 && r.h > 6) {
+      if (c.d && c.c && r.w > 22 && r.h > 22) {
         g.fillStyle = '#11131f'; g.fillRect(r.x, r.y, r.w, r.h);
         const head = r.w > 70 && r.h > 34 ? 15 : 0;
         if (head) { g.fillStyle = '#1c1f33'; g.fillRect(r.x, r.y, r.w, head); g.fillStyle = '#e6e8fa'; g.font = '600 11px Heebo, Segoe UI, sans-serif'; g.textBaseline = 'middle'; g.save(); g.beginPath(); g.rect(r.x + 2, r.y, r.w - 4, head); g.clip(); g.direction = 'ltr'; g.fillText(`${c.n}  ${fmt(c.s)}`, r.x + 4, r.y + head / 2 + 1); g.restore(); }
-        draw(c, ch, r.x + 1.5, r.y + 1.5 + head, r.w - 3, r.h - 3 - head, depth + 1);
+        draw(c, ch, r.x + 1, r.y + 1 + head, r.w - 2, r.h - 2 - head, depth + 1);
       } else {
-        const t = c.o ? (c.sf && c.e ? typeOf('x.' + c.e) : null) : c.d ? null : typeOf(c.n); // a lump of small files takes their main type
-        let color = t ? (c.o ? shade(t.c, -0.25) : t.c) : c.o ? '#4a5068' : '#5b6385';
+        const t = c.d ? mainType(c) : c.o ? (c.sf && c.e ? typeOf('x.' + c.e) : null) : typeOf(c.n); // a small folder or a lump of small files takes the colour of what fills it
+        let color = t ? (c.o || c.d ? shade(t.c, -0.15) : t.c) : c.o ? '#4a5068' : '#5b6385';
         if (t ? dim(t.k) : M.hl) color = '#262a3d';
         leaf(r, color);
       }
-      g.strokeStyle = 'rgba(0,0,0,.55)'; g.lineWidth = 0.6; g.strokeRect(r.x, r.y, r.w, r.h);
+      if (r.w > 3 && r.h > 3) { g.strokeStyle = 'rgba(0,0,0,.45)'; g.lineWidth = 0.5; g.strokeRect(r.x, r.y, r.w, r.h); }
     }
   };
   draw(zoomNode(), rootChain, 0, 0, W, H, 0);
@@ -214,7 +214,9 @@ function outline() {
   const dpr = window.devicePixelRatio || 1;
   g.save(); g.scale(dpr, dpr); g.strokeStyle = '#ffd54a'; g.lineWidth = 3; g.strokeRect(r.x + 1.5, r.y + 1.5, r.w - 3, r.h - 3); g.restore();
 }
-function shade(hex, f) { const n = parseInt(hex.slice(1), 16); let r = n >> 16, gg = (n >> 8) & 255, b = n & 255; const t = f > 0 ? 255 : 0, a = Math.abs(f); r = Math.round(r + (t - r) * a); gg = Math.round(gg + (t - gg) * a); b = Math.round(b + (t - b) * a); return `rgb(${r},${gg},${b})`; }
+// the type that fills a folder most: follow the biggest child down to a file (or a lump of small files)
+function mainType(n) { let x = n; for (let i = 0; i < 30 && x && x.d; i++) x = sortKids(x)[0]; return !x ? null : x.o ? (x.sf && x.e ? typeOf('x.' + x.e) : null) : typeOf(x.n); }
+function shade(col, f) { let r, gg, b; if (col[0] === '#') { const n = parseInt(col.slice(1), 16); r = n >> 16; gg = (n >> 8) & 255; b = n & 255; } else [r, gg, b] = col.match(/\d+/g).map(Number); const t = f > 0 ? 255 : 0, a = Math.abs(f); r = Math.round(r + (t - r) * a); gg = Math.round(gg + (t - gg) * a); b = Math.round(b + (t - b) * a); return `rgb(${r},${gg},${b})`; }
 window.mapAfterRender = () => { if (M.mode === 'tree') drawMap(); };
 window.addEventListener('resize', () => { if (tab === 'map' && M.mode === 'tree') drawMap(); });
 
