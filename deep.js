@@ -328,8 +328,9 @@ function rebootDeleteScript(listFile) {
     `$paths = Get-Content -LiteralPath '${listFile.replace(/'/g, "''")}' -Encoding UTF8`,
     '$files = @(); $dirs = @()',
     'foreach ($p in $paths) { if (Test-Path -LiteralPath $p -PathType Container) { $dirs += $p; $files += (Get-ChildItem -LiteralPath $p -Recurse -Force -File).FullName; $dirs += (Get-ChildItem -LiteralPath $p -Recurse -Force -Directory).FullName } elseif (Test-Path -LiteralPath $p) { $files += $p } }',
-    '$n = 0; foreach ($f in $files) { if ([R.K]::MoveFileEx($f, $null, 4)) { $n++ } }',
-    'foreach ($d in ($dirs | Sort-Object Length -Descending)) { [void][R.K]::MoveFileEx($d, $null, 4) }',
+    '$n = 0; foreach ($f in $files) { if ([R.K]::MoveFileEx($f, [NullString]::Value, 4)) { $n++ } else { Write-Output ("FAIL " + $f + " error " + [Runtime.InteropServices.Marshal]::GetLastWin32Error()) } }',
+    'Write-Output ("marked " + $n + " of " + $files.Count + " files")',
+    'foreach ($d in ($dirs | Sort-Object Length -Descending)) { [void][R.K]::MoveFileEx($d, [NullString]::Value, 4) }',
     'if ($n -eq 0 -and $files.Count -gt 0) { exit 2 }',
   ].join('\r\n');
 }
