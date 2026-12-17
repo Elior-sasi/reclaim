@@ -5,6 +5,9 @@ const path = require('path');
 const fs = require('fs');
 const https = require('https');
 const S = require('./scan');
+const D = require('./deep');
+const { execFile } = require('child_process');
+const os = require('os');
 
 if (!app.requestSingleInstanceLock()) { app.quit(); process.exit(0); }
 app.setAppUserModelId('il.eliorsasi.reclaim');
@@ -16,6 +19,9 @@ const writeJson = (f, v) => { try { fs.mkdirSync(dataDir(), { recursive: true })
 const DEF = { protected: [], weekly: true, weeklyDay: 0, weeklyHour: 10, lowOn: true, lowGB: 20, ntfy: '', login: true, remote: true, tempMinAgeHours: 24 };
 let settings = Object.assign({}, DEF, readJson('settings.json', {}));
 let last = readJson('last-scan.json', null);
+let deep = readJson('last-deep.json', null); // { at, items, drives:[{root,total,free,tree}] }
+let deepRun = null, deepStop = false;
+let locked = readJson('locked.json', []); // targets that were in use at the last clean
 let history = readJson('history.json', []);
 let win = null, tray = null, quitting = false, scanning = null, cleaning = false, remote = null;
 const ICONS = path.join(__dirname, 'build', 'icons');
@@ -29,7 +35,7 @@ function send(ch, v) { if (win && !win.isDestroyed()) win.webContents.send(ch, v
 function createWindow() {
   const wa = screen.getPrimaryDisplay().workAreaSize; // never bigger than the screen
   win = new BrowserWindow({
-    width: Math.min(1180, wa.width - 40), height: Math.min(780, wa.height - 40), minWidth: Math.min(820, wa.width), minHeight: Math.min(560, wa.height), show: !hidden, backgroundColor: '#202020',
+    width: Math.min(1180, wa.width - 40), height: Math.min(780, wa.height - 40), minWidth: Math.min(820, wa.width), minHeight: Math.min(560, wa.height), show: !hidden, backgroundColor: '#0c0e1c',
     title: 'Reclaim', icon: path.join(ICONS, 'app.png'), autoHideMenuBar: true,
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true },
   });
@@ -107,12 +113,15 @@ async function clean(ids) {
   if (!last) return { ok: false, err: 'צריך לסרוק קודם' };
   cleaning = true; send('clean:busy', true);
   const before = (await S.disk()).free;
-  let moved = 0, failed = 0, emptied = false;
+  let moved = 0, failed = 0, emptied = false, adminResult = null; const lockedNow = [];
   try {
     const want = new Set(ids || []);
     const prot = settings.protected || [];
-    for (const it of last.items) {
-      if (!want.has(it.id)) continue;
+    const all = last.items.concat((deep && deep.items) || []);
+    const admin = all.filter(it => it.kind === 'admin' && want.has(it.id));
+    if (admin.length) adminResult = await runAdmin(admin.map(it => it.action));
+    for (const it of all) {
+      if (!want.has(it.id) || it.kind === 'admin') continue;
       if (it.kind === 'bin') { await S.emptyRecycleBin(); emptied = true; continue; }
       let done = 0;
       for (const t of it.targets) {
@@ -121,16 +130,49 @@ async function clean(ids) {
           const m = await S.measure(t);
           await shell.trashItem(t);
           moved += m.size; done++;
-        } catch (_) { failed++; } // in use or blocked by Windows - left where it is
+        } catch (_) { failed++; lockedNow.push(t); } // in use or blocked by Windows - left where it is
         if (done % 25 === 0) send('clean:progress', { id: it.id, done, of: it.targets.length });
       }
     }
   } finally { cleaning = false; send('clean:busy', false); }
   const after = (await S.disk()).free;
-  const rec = { at: Date.now(), moved, failed, emptied, freed: Math.max(0, after - before) };
+  locked = [...new Set(lockedNow.filter(t => fs.existsSync(t)))]; writeJson('locked.json', locked);
+  const rec = { at: Date.now(), moved, failed, emptied, admin: adminResult, freed: Math.max(0, after - before), locked: locked.length };
+  if (deep) { // what the deep scan found and is now gone leaves its list (the deep scan is not re-run by itself)
+    deep.items = deep.items.filter(it => {
+      if (it.kind === 'admin') return !(adminResult === 'ok' && (ids || []).includes(it.id));
+      it.targets = it.targets.filter(t => fs.existsSync(t));
+      return it.targets.length > 0;
+    });
+    writeJson('last-deep.json', deep); send('deep:done', deepSummary());
+  }
   history.unshift(rec); history = history.slice(0, 200); writeJson('history.json', history);
   await runScan('after-clean');
   return Object.assign({ ok: true }, rec);
+}
+
+/* ---------- deep scan (button only) ---------- */
+function deepSummary() { return deep ? { at: deep.at, ms: deep.ms, cancelled: deep.cancelled, files: deep.files, items: deep.items, drives: deep.drives.map(d => ({ root: d.root, total: d.total, free: d.free })) } : null; }
+function runDeep() {
+  if (deepRun) return deepRun;
+  deepStop = false; send('deep:busy', true); remote && remote.changed();
+  deepRun = D.deepScan(settings, { progress: p => send('deep:progress', p), cancelled: () => deepStop }).then(r => {
+    deep = r; writeJson('last-deep.json', deep);
+    if (!r.cancelled) { const sz = r.items.reduce((a, i) => a + i.size, 0); notify('הסריקה העמוקה הסתיימה', `נמצאו ${fmt(sz)} שאפשר לבדוק.`); }
+    send('deep:done', deepSummary()); return deepSummary();
+  }).catch(e => { send('scan:error', String(e && e.message || e)); return deepSummary(); })
+    .finally(() => { deepRun = null; send('deep:busy', false); refreshTray(); });
+  return deepRun;
+}
+// Windows update leftovers and the font cache need an admin prompt (UAC) - one prompt for all of them
+function runAdmin(actions, script) {
+  const file = path.join(os.tmpdir(), 'reclaim-admin.ps1');
+  fs.writeFileSync(file, '\ufeff' + (script || D.adminScript(actions)), 'utf8');
+  const cmd = `try { $p = Start-Process powershell.exe -Verb RunAs -Wait -PassThru -WindowStyle Hidden -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','"${file}"'; exit $p.ExitCode } catch { exit 1223 }`;
+  return new Promise(res => execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', cmd], { windowsHide: true, timeout: 30 * 60e3 }, e => {
+    try { fs.unlinkSync(file); } catch (_) {}
+    res(!e ? 'ok' : e.code === 1223 ? 'declined' : 'failed');
+  }));
 }
 
 /* ---------- weekly scan + low-space alert ---------- */
@@ -161,8 +203,31 @@ function nextWeekly() {
 }
 
 /* ---------- IPC ---------- */
-ipcMain.handle('state', async () => ({ settings, last, history: history.slice(0, 30), disk: await S.disk(), scanning: !!scanning, cleaning, next: nextWeekly(), version: app.getVersion(), remote: remote ? await remote.info() : null }));
+ipcMain.handle('state', async () => ({ settings, last, deep: deepSummary(), deepRunning: !!deepRun, locked: locked.filter(t => fs.existsSync(t)).length, history: history.slice(0, 30), disk: await S.disk(), scanning: !!scanning, cleaning, next: nextWeekly(), version: app.getVersion(), remote: remote ? await remote.info() : null }));
 ipcMain.handle('scan', () => runScan('manual'));
+ipcMain.handle('deep:start', () => { runDeep(); return true; });
+ipcMain.handle('deep:cancel', () => { deepStop = true; return true; });
+ipcMain.handle('map:get', () => deep ? deep.drives : null);
+ipcMain.handle('locked:get', () => locked.filter(t => fs.existsSync(t)));
+ipcMain.handle('locked:reboot', async () => {
+  const list = locked.filter(t => fs.existsSync(t));
+  if (!list.length) return { ok: false, err: 'אין קבצים שמחכים' };
+  const r = await dialog.showMessageBox(win, { type: 'warning', title: 'מחיקה בהפעלה הבאה', buttons: ['כן, מחק בהפעלה הבאה', 'ביטול'], defaultId: 1, cancelId: 1,
+    message: `${list.length} פריטים היו בשימוש ולא עברו לסל המחזור.`,
+    detail: 'Windows ימחק אותם בהפעלה הבאה של המחשב, לפני שתוכנות נפתחות. זו מחיקה סופית - הם לא יעברו לסל המחזור. Windows יבקש אישור מנהל.' });
+  if (r.response !== 0) return { ok: false, err: '' };
+  const lf = path.join(os.tmpdir(), 'reclaim-locked.txt');
+  fs.writeFileSync(lf, '\ufeff' + list.join('\r\n'), 'utf8');
+  const res = await runAdmin(null, D.rebootDeleteScript(lf));
+  try { fs.unlinkSync(lf); } catch (_) {}
+  if (res === 'ok') { locked = []; writeJson('locked.json', locked); }
+  return { ok: res === 'ok', res };
+});
+ipcMain.handle('map:dir', async (_e, p) => {
+  if (typeof p !== 'string' || !deep || !deep.drives.some(d => S.inside(p, d.root))) return null;
+  return D.folderNode(p);
+});
+ipcMain.handle('open', (_e, p) => { if (typeof p === 'string' && deep && deep.drives.some(d => S.inside(p, d.root))) shell.openPath(p); });
 ipcMain.handle('clean', (_e, ids) => clean(ids));
 ipcMain.handle('settings', async (_e, patch) => {
   const allowed = Object.keys(DEF);
@@ -177,7 +242,7 @@ ipcMain.handle('pickFolder', async () => {
   const r = await dialog.showOpenDialog(win, { properties: ['openDirectory'], title: 'בחר תיקייה מוגנת' });
   return r.canceled ? null : r.filePaths[0];
 });
-ipcMain.handle('reveal', (_e, p) => { if (typeof p === 'string' && last && last.items.some(i => (i.shown || []).includes(p))) shell.showItemInFolder(p); });
+ipcMain.handle('reveal', (_e, p) => { const all = ((last && last.items) || []).concat((deep && deep.items) || []); if (typeof p === 'string' && all.some(i => (i.shown || []).includes(p))) shell.showItemInFolder(p); });
 ipcMain.handle('testPush', () => push('Reclaim', 'ההתראות לטלפון עובדות'));
 ipcMain.handle('newTopic', () => { settings.ntfy = 'reclaim-' + require('crypto').randomBytes(6).toString('hex'); writeJson('settings.json', settings); return settings.ntfy; });
 
@@ -202,8 +267,8 @@ app.whenReady().then(async () => {
   if (app.isPackaged) app.setLoginItemSettings({ openAtLogin: !!settings.login, args: ['--hidden'] });
   remote = require('./remote').create({
     dataDir, readJson, writeJson, appDir: __dirname,
-    state: async () => ({ last, disk: await S.disk(), scanning: !!scanning, cleaning, next: nextWeekly() }),
-    scan: () => runScan('phone'), clean, iconFile: path.join(ICONS, 'app.png'),
+    state: async () => ({ last, deep: deepSummary(), deepRunning: !!deepRun, disk: await S.disk(), scanning: !!scanning, cleaning, next: nextWeekly() }),
+    scan: () => runScan('phone'), deep: () => runDeep(), clean, iconFile: path.join(ICONS, 'app.png'),
   });
   await remote.configure(!!settings.remote);
   setupUpdates();
@@ -211,7 +276,8 @@ app.whenReady().then(async () => {
   setInterval(tick, 10 * 60e3);
   if (process.env.RECLAIM_SMOKE) { // CI: one real scan inside the app, write what it found, close
     const r = await runScan('smoke');
-    fs.writeFileSync(process.env.RECLAIM_SMOKE, JSON.stringify({ ok: !!r, items: r ? r.items.length : 0, disk: r && r.disk, remote: await remote.info() }));
+    const dz = process.env.RECLAIM_SMOKE_DEEP ? await runDeep() : null;
+    fs.writeFileSync(process.env.RECLAIM_SMOKE, JSON.stringify({ ok: !!r, items: r ? r.items.length : 0, disk: r && r.disk, remote: await remote.info(), deep: dz && { items: dz.items.length, files: dz.files, drives: dz.drives } }));
     quitting = true; app.exit(0); return;
   }
   if (!last) runScan('first');

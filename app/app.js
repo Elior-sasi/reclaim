@@ -1,18 +1,26 @@
 'use strict';
 const $ = s => document.querySelector(s);
 const main = $('#main');
-let S = { last: null, settings: {}, disk: { free: 0, total: 0 }, scanning: false, cleaning: false, history: [] };
-let tab = 'clean', view = 'cards', listCat = 'all', checked = new Set(), progress = '';
+let S = { last: null, deep: null, settings: {}, disk: { free: 0, total: 0 }, scanning: false, cleaning: false, deepRunning: false, history: [] };
+let tab = 'clean', view = 'cards', listCat = 'all', checked = new Set(), progress = '', deepProg = null;
+let map = { drives: null, drive: 0, path: [] }; // treemap: chosen drive + the folders opened under it
 
 const GB = 1024 ** 3;
-const fmt = b => b >= GB ? (b / GB).toFixed(b >= 10 * GB ? 0 : 1) + 'GB' : b >= 1024 ** 2 ? Math.round(b / 1024 ** 2) + 'MB' : Math.max(0, Math.round((b || 0) / 1024)) + 'KB';
+const fmt = b => b >= 1024 * GB ? (b / 1024 / GB).toFixed(1) + 'TB' : b >= GB ? (b / GB).toFixed(b >= 10 * GB ? 0 : 1) + 'GB' : b >= 1024 ** 2 ? Math.round(b / 1024 ** 2) + 'MB' : Math.max(0, Math.round((b || 0) / 1024)) + 'KB';
 const DAYS = ['ראשון', 'שני', 'שלישי', 'רביעי', 'חמישי', 'שישי', 'שבת'];
 const when = t => { const d = new Date(t); return `יום ${DAYS[d.getDay()]} ${d.getDate()}.${d.getMonth() + 1} בשעה ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
 const CATS = {
   temp: { t: 'זמניים', icon: 'ti-clock', desc: 'קבצים זמניים, הורדות תקועות ומטמון' },
   crash: { t: 'קריסות', icon: 'ti-alert-triangle', desc: 'דוחות קריסה של תוכנות' },
   left: { t: 'שאריות', icon: 'ti-package-off', desc: 'תיקיות של תוכנות שהוסרו' },
+  dup: { t: 'כפולים', icon: 'ti-copy', desc: 'קבצים עם תוכן זהה - נשאר עותק אחד', deep: 1 },
+  inst: { t: 'קבצי התקנה', icon: 'ti-package-import', desc: 'קבצי התקנה ישנים בהורדות ובשולחן העבודה', deep: 1 },
+  adobe: { t: 'מטמון Adobe', icon: 'ti-movie', desc: 'מטמון מדיה של Premiere ו-After Effects', deep: 1 },
+  ai: { t: 'מודלי AI', icon: 'ti-brain', desc: 'מודלים שהורדו - ומי משתמש בכל אחד', deep: 1 },
+  thumbs: { t: 'תמונות ממוזערות', icon: 'ti-photo', desc: 'מטמון התמונות הממוזערות של Windows', deep: 1 },
+  winupd: { t: 'Windows', icon: 'ti-brand-windows', desc: 'שאריות עדכונים ומטמון גופנים - דורש אישור מנהל', deep: 1 },
 };
+const PHASES = { walk: 'עובר על כל התיקיות', duplicates: 'משווה תוכן של קבצים', caches: 'בודק מטמונים', ai: 'בודק אילו כלים משתמשים במודלים' };
 
 // small DOM builder - text always goes in as text, never as HTML
 function h(tag, attrs, ...kids) {
@@ -29,50 +37,74 @@ function h(tag, attrs, ...kids) {
 const icon = n => h('i', { class: 'ti ' + n, 'aria-hidden': 'true' });
 function toast(msg, ms = 7000) { const t = $('#toast'); t.textContent = msg; t.hidden = false; clearTimeout(toast.t); toast.t = setTimeout(() => { t.hidden = true; }, ms); }
 
-const items = () => (S.last && S.last.items) || [];
+const items = () => ((S.last && S.last.items) || []).concat((S.deep && S.deep.items) || []);
 const byCat = c => items().filter(i => i.cat === c && i.kind !== 'bin');
 const sumOf = list => list.reduce((a, i) => a + i.size, 0);
 
 function render() {
   document.querySelectorAll('nav.side button').forEach(b => b.dataset.tab === tab ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'));
-  main.replaceChildren(...({ clean: tab === 'clean' && view === 'list' ? viewList : viewCards, sched: viewSched, phone: viewPhone, settings: viewSettings }[tab])().filter(x => x != null && x !== false));
+  const v = { clean: view === 'list' ? viewList : viewCards, map: viewMap, sched: viewSched, phone: viewPhone, settings: viewSettings }[tab];
+  main.replaceChildren(...v().filter(x => x != null && x !== false));
+  if (tab === 'map') requestAnimationFrame(drawMap);
 }
 
-/* ---------- cleaning: cards ---------- */
+/* ---------- cleaning: hero + tiles ---------- */
 function viewCards() {
-  const d = S.disk, all = items().filter(i => i.kind !== 'bin'), can = sumOf(all), used = d.total - d.free;
-  const pct = v => d.total ? Math.max(0, v / d.total * 100).toFixed(2) + '%' : '0';
-  const scanBtn = h('button', { class: 'btn push', onclick: doScan, 'aria-disabled': S.scanning ? 'true' : null },
-    icon(S.scanning ? 'ti-loader-2 spin' : 'ti-refresh'), S.scanning ? 'סורק...' : 'סרוק שוב');
-  const out = [
-    h('div', { class: 'row' }, h('h1', null, 'דיסק ' + (d.root || 'C:').replace(/\\$/, '')), scanBtn),
-    h('div', { class: 'meter', role: 'img', 'aria-label': `בשימוש ${fmt(used - can)}, אפשר לפנות ${fmt(can)}, פנוי ${fmt(d.free)} מתוך ${fmt(d.total)}` },
-      h('span', { style: `width:${pct(used - can)};background:var(--used)` }), h('span', { style: `width:${pct(can)};background:var(--accent)` })),
-    h('div', { class: 'legend', 'aria-hidden': 'true' },
-      h('span', null, h('span', { class: 'sw', style: 'background:var(--used)' }), 'בשימוש ', h('b', null, fmt(used - can))),
-      h('span', null, h('span', { class: 'sw', style: 'background:var(--accent)' }), 'אפשר לפנות ', h('b', null, fmt(can))),
-      h('span', null, h('span', { class: 'sw', style: 'background:var(--free)' }), 'פנוי ', h('b', null, fmt(d.free)), ' מתוך ' + fmt(d.total))),
-  ];
-  if (!S.last) { out.push(h('div', { class: 'empty' }, icon('ti-loader-2 spin'), 'סורק את המחשב בפעם הראשונה...')); return out; }
-  const cards = h('div', { class: 'cards' });
+  const d = S.disk, used = d.total - d.free, pct = d.total ? Math.round(used / d.total * 100) : 0;
+  const quick = sumOf(((S.last && S.last.items) || []).filter(i => i.kind !== 'bin'));
+  const deepSum = S.deep ? sumOf(S.deep.items) : 0;
+  const title = pct >= 90 ? `דיסק ${(d.root || 'C:').replace(/[:\\]+$/, '')} כמעט מלא` : pct >= 75 ? `דיסק ${(d.root || 'C:').replace(/[:\\]+$/, '')} מתמלא` : `דיסק ${(d.root || 'C:').replace(/[:\\]+$/, '')} במצב טוב`;
+  const ring = `conic-gradient(${pct >= 90 ? '#ff6a3d' : '#ff9a3c'} 0 ${pct}%, #2b2f4a ${pct}% 100%)`;
+  const lead = [S.last ? `הסריקה המהירה מצאה ${fmt(quick)}.` : 'סורק בפעם הראשונה...',
+    S.deep ? ` הסריקה העמוקה (${when(S.deep.at)}) מצאה ${fmt(deepSum)} לבדיקה.` : ' סריקה עמוקה תבדוק את כל הכוננים: כפולים, קבצי התקנה, מטמונים ומודלי AI. היא לוקחת כמה דקות.'].join('');
+  const out = [h('section', { class: 'hero', 'aria-label': 'מצב הדיסק' },
+    h('div', { class: 'gauge', style: `background:${ring}`, role: 'img', 'aria-label': `הדיסק תפוס ב-${pct} אחוז. פנוי ${fmt(d.free)} מתוך ${fmt(d.total)}` },
+      h('div', null, h('div', { class: 'n' }, pct + '%'), h('div', { class: 's' }, 'תפוס'))),
+    h('div', { style: 'flex:1;min-width:320px' },
+      h('h1', null, title),
+      h('div', { class: 'pill' + (pct >= 90 ? ' hot' : '') }, `נשארו ${fmt(d.free)} מתוך ${fmt(d.total)}`),
+      h('p', { class: 'lead' }, lead),
+      h('div', { class: 'row' },
+        S.deepRunning
+          ? h('button', { class: 'btn big', onclick: () => window.rc.deepCancel() }, icon('ti-player-stop'), 'עצור סריקה עמוקה')
+          : h('button', { class: 'btn pri big', onclick: () => { S.deepRunning = true; deepProg = null; window.rc.deepStart(); render(); } }, icon('ti-radar-2'), S.deep ? 'סריקה עמוקה שוב' : 'סריקה עמוקה'),
+        h('button', { class: 'btn', onclick: doScan, 'aria-disabled': S.scanning ? 'true' : null }, icon(S.scanning ? 'ti-loader-2 spin' : 'ti-bolt'), S.scanning ? 'סורק...' : 'סריקה מהירה'))))];
+  if (S.deepRunning) out.push(viewProgress());
+  if (S.locked > 0) out.push(h('section', { class: 'prog', 'aria-label': 'פריטים שהיו בשימוש' },
+    h('div', { class: 'row' }, icon('ti-lock'), h('b', null, `${S.locked} פריטים היו בשימוש ולא נמחקו`),
+      h('button', { class: 'btn push', onclick: async () => { const r = await window.rc.lockedReboot(); if (r.ok) { toast('יימחקו בהפעלה הבאה של המחשב.'); S.locked = 0; render(); } else if (r.res === 'declined') toast('לא אושרה הרשאת מנהל'); else if (r.err || r.res) toast(r.err || 'הסימון נכשל'); } }, icon('ti-power'), 'מחק בהפעלה הבאה')),
+    h('p', { class: 'sub' }, 'Windows ימחק אותם כשהמחשב יופעל מחדש, לפני שתוכנות נפתחות. מחיקה סופית, עם אישור מנהל.')));
+  const tiles = h('div', { class: 'tiles' });
   for (const [c, meta] of Object.entries(CATS)) {
-    const list = byCat(c), size = sumOf(list), safe = sumOf(list.filter(i => i.safe));
-    const tag = !list.length ? h('span', { class: 'tag' }, 'נקי') : safe === size ? h('span', { class: 'tag' }, 'בטוח למחוק') : h('span', { class: 'tag warn' }, 'לבדוק לפני מחיקה');
-    const sub = !list.length ? 'לא נמצא כלום' : list.length === 1 ? list[0].title : list.length + ' פריטים · ' + list.slice(0, 2).map(i => i.title).join(', ');
-    cards.append(h('section', { class: 'card', 'aria-label': `${meta.t}: ${fmt(size)}` },
-      h('i', { class: 'ti ' + meta.icon + ' ic', 'aria-hidden': 'true' }), h('div', { class: 't' }, meta.t), h('div', { class: 'n' }, fmt(size)), h('div', { class: 'sub' }, sub), h('div', null, tag),
-      h('div', { class: 'acts' },
-        safe > 0 ? h('button', { class: 'btn pri', onclick: () => cleanIds(list.filter(i => i.safe).map(i => i.id)) }, icon('ti-trash'), 'נקה הכול · ' + fmt(safe)) : null,
-        list.length ? h('button', { class: 'btn', onclick: () => openList(c) }, icon('ti-list-check'), 'פתח רשימה') : null)));
+    const list = byCat(c), size = sumOf(list), safe = list.filter(i => i.safe);
+    const pending = meta.deep && !S.deep;
+    const tag = pending ? h('span', { class: 'tag off' }, 'בסריקה עמוקה') : !list.length ? h('span', { class: 'tag' }, '✓ נקי') : safe.length === list.length ? h('span', { class: 'tag' }, 'בטוח למחוק') : h('span', { class: 'tag warn' }, 'לבדוק');
+    const desc = pending ? meta.desc : !list.length ? 'לא נמצא כלום' : list.length === 1 ? list[0].title : list.length + ' פריטים';
+    tiles.append(h('section', { class: 'tile', 'aria-label': `${meta.t}: ${pending ? 'עוד לא נסרק' : fmt(size)}` },
+      h('span', { class: 'ic' }, icon(meta.icon)), h('div', { class: 't' }, meta.t), h('div', { class: 'n' }, pending ? '—' : fmt(size)),
+      h('div', { class: 'd' }, desc), tag,
+      list.length ? h('div', { class: 'acts' },
+        safe.length ? h('button', { class: 'btn pri', onclick: () => cleanIds(safe.map(i => i.id)) }, 'נקה · ' + fmt(sumOf(safe))) : null,
+        h('button', { class: 'btn', onclick: () => openList(c) }, 'פתח')) : null));
   }
-  out.push(cards);
+  out.push(tiles);
   const bin = items().find(i => i.kind === 'bin');
-  out.push(h('div', { class: 'row', style: 'margin-top:24px' },
-    h('button', { class: 'btn pri', onclick: () => openList('all') }, icon('ti-list-check'), 'פתח רשימה וסמן'),
+  out.push(h('div', { class: 'row', style: 'margin-top:22px' },
+    h('button', { class: 'btn', onclick: () => openList('all') }, icon('ti-list-check'), 'כל מה שנמצא'),
     bin ? h('button', { class: 'btn', onclick: () => openList('all') }, icon('ti-recycle'), 'בסל המחזור: ' + fmt(bin.size)) : null,
-    S.settings.weekly ? h('span', { class: 'sub' }, icon('ti-calendar'), ' סריקה הבאה: ' + when(S.next)) : null));
-  out.push(h('p', { class: 'sub' }, 'סריקה אחרונה: ' + when(S.last.at) + (progress ? ' · ' + progress : '')));
+    S.settings.weekly ? h('span', { class: 'sub' }, 'סריקה מהירה הבאה: ' + when(S.next)) : null));
+  if (progress) out.push(h('p', { class: 'sub', role: 'status' }, progress));
   return out;
+}
+function viewProgress() {
+  const p = deepProg || { phase: 'walk', files: 0, bytes: 0 };
+  const known = p.of > 0 && p.phase !== 'walk';
+  return h('section', { class: 'prog', 'aria-label': 'התקדמות הסריקה העמוקה' },
+    h('div', { class: 'row' }, icon('ti-loader-2 spin'), h('b', null, PHASES[p.phase] || 'סורק'), h('span', { class: 'sub push' }, `${(p.files || 0).toLocaleString('he-IL')} קבצים · ${fmt(p.bytes || 0)} · ${Math.round((p.ms || 0) / 1000)} שניות`)),
+    h('div', { class: 'pbar' + (known ? '' : ' ind'), role: 'progressbar', 'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-valuenow': known ? Math.round(p.i / p.of * 100) : null, 'aria-label': PHASES[p.phase] || 'סורק' },
+      h('span', { style: known ? `width:${Math.round(p.i / p.of * 100)}%` : '' })),
+    p.at ? h('div', { class: 'at' }, p.at) : null,
+    h('p', { class: 'sub' }, 'אפשר להמשיך לעבוד בזמן הסריקה. שום דבר לא נמחק בלי שתסמן ותאשר.'));
 }
 
 /* ---------- cleaning: the list with checkboxes ---------- */
@@ -85,7 +117,10 @@ function viewList() {
   const shown = items().filter(i => listCat === 'all' || i.cat === listCat || (listCat === 'temp' && i.kind === 'bin'));
   const total = () => sumOf(shown.filter(i => checked.has(i.id)));
   const go = h('button', { class: 'btn pri' });
-  const upd = () => { const n = shown.filter(i => checked.has(i.id)).length; go.replaceChildren(icon('ti-trash'), n ? `העבר לסל המחזור · ${fmt(total())}` : 'לא סומן כלום'); };
+  const upd = () => {
+    const sel = shown.filter(i => checked.has(i.id)), admin = sel.some(i => i.kind === 'admin');
+    go.replaceChildren(icon(admin ? 'ti-shield-lock' : 'ti-trash'), sel.length ? `נקה את המסומנים · ${fmt(total())}` : 'לא סומן כלום');
+  };
   go.onclick = () => { const ids = [...checked].filter(id => shown.some(i => i.id === id)); if (ids.length) cleanIds(ids); };
   const out = [h('div', { class: 'row' },
     h('button', { class: 'btn', onclick: () => { view = 'cards'; render(); } }, icon('ti-arrow-right'), 'חזרה'),
@@ -96,22 +131,24 @@ function viewList() {
     if (!list.length) continue;
     box.append(h('h3', null, icon(meta.icon), meta.desc));
     for (const it of list) {
-      const id = 'cb-' + btoa(unescape(encodeURIComponent(it.id))).replace(/[^a-z0-9]/gi, '');
+      const id = 'cb-' + btoa(unescape(encodeURIComponent(it.id))).replace(/[^a-z0-9]/gi, '').slice(-40);
       const cb = h('input', { type: 'checkbox', id, onchange: e => { e.target.checked ? checked.add(it.id) : checked.delete(it.id); upd(); } });
       cb.checked = checked.has(it.id);
+      const paths = it.cat === 'dup' ? it.targets : (it.shown || [it.sub]).filter(Boolean);
       box.append(h('div', { class: 'it' }, cb,
         h('label', { for: id },
           h('div', null, it.title), it.note ? h('div', { class: 'note' }, it.note) : null,
-          ...(it.shown || [it.sub]).filter(Boolean).slice(0, 3).map(p => h('div', { class: 'p' }, p)),
+          ...paths.slice(0, 3).map(p => h('div', { class: 'p' }, (it.cat === 'dup' ? '✕ ' : '') + p)),
+          paths.length > 3 ? h('div', { class: 'note' }, `ועוד ${paths.length - 3}`) : null,
           it.protectedSkipped ? h('div', { class: 'note' }, `${it.protectedSkipped} פריטים בתיקייה מוגנת לא ייגעו`) : null),
-        it.safe ? h('span', { class: 'tag' }, 'בטוח') : h('span', { class: 'tag warn' }, it.kind === 'bin' ? 'סופי' : 'לבדוק'),
+        it.safe ? h('span', { class: 'tag' }, 'בטוח') : h('span', { class: 'tag warn' }, it.kind === 'bin' || it.kind === 'admin' ? 'סופי' : 'לבדוק'),
         h('span', { class: 'sz' }, fmt(it.size)),
         (it.shown || [])[0] ? h('button', { class: 'rev', 'aria-label': 'הצג בסייר הקבצים: ' + it.title, title: 'הצג בסייר הקבצים', onclick: () => window.rc.reveal(it.shown[0]) }, icon('ti-folder-open')) : h('span', { class: 'rev', 'aria-hidden': 'true' }, icon('ti-point'))));
     }
   }
   out.push(shown.length ? box : h('div', { class: 'empty' }, icon('ti-circle-check'), 'אין כאן מה לנקות'));
   upd();
-  out.push(h('div', { class: 'bar row' }, go, h('span', { class: 'sub' }, 'הקבצים עוברים לסל המחזור. סל המחזור עצמו מתרוקן רק אם תסמן אותו.')));
+  out.push(h('div', { class: 'bar row' }, go, h('span', { class: 'sub' }, 'קבצים עוברים לסל המחזור. מחיקה סופית רק לסל המחזור עצמו ולפריטי Windows, שמבקשים אישור מנהל.')));
   return out;
 }
 
@@ -126,12 +163,89 @@ async function cleanIds(ids) {
   const parts = [];
   if (r.moved) parts.push(`הועברו לסל המחזור ${fmt(r.moved)}`);
   if (r.emptied) parts.push('סל המחזור רוקן');
-  if (r.failed) parts.push(`${r.failed} פריטים בשימוש ונשארו במקום`);
+  if (r.admin === 'ok') parts.push('פריטי Windows נמחקו');
+  if (r.admin === 'declined') parts.push('פריטי Windows לא נמחקו - לא אושרה הרשאת מנהל');
+  if (r.admin === 'failed') parts.push('מחיקת פריטי Windows נכשלה');
+  if (r.failed) parts.push(`${r.failed} פריטים בשימוש ונשארו במקום - אפשר למחוק אותם בהפעלה הבאה`);
   if (r.freed) parts.push(`התפנו ${fmt(r.freed)}`);
   if (r.moved && !r.emptied) parts.push('כדי שהמקום יתפנה באמת, רוקן את סל המחזור');
   toast(parts.join('. ') + '.', 12000);
   await refresh();
 }
+
+/* ---------- folder map (treemap) ---------- */
+function viewMap() {
+  if (!S.deep) return [h('h1', null, 'מפת תיקיות'), h('div', { class: 'empty' }, icon('ti-chart-treemap'), h('p', null, 'המפה נבנית בסריקה העמוקה.'),
+    h('button', { class: 'btn pri big', onclick: () => { tab = 'clean'; S.deepRunning = true; deepProg = null; window.rc.deepStart(); render(); } }, icon('ti-radar-2'), 'סריקה עמוקה'))];
+  if (!map.drives) { window.rc.mapGet().then(d => { map.drives = d || []; render(); }); return [h('h1', null, 'מפת תיקיות'), h('p', { class: 'sub' }, 'טוען...')]; }
+  const dr = map.drives[map.drive];
+  const node = currentNode();
+  const crumbs = h('nav', { class: 'crumbs', 'aria-label': 'מיקום במפה' },
+    h('button', { onclick: () => { map.path = []; render(); }, 'aria-current': map.path.length ? null : 'location' }, h('bdi', null, dr.root.replace(/\\$/, ''))),
+    ...map.path.map((n, i) => [h('span', { 'aria-hidden': 'true' }, '›'), h('button', { onclick: () => { map.path = map.path.slice(0, i + 1); render(); }, 'aria-current': i === map.path.length - 1 ? 'location' : null }, n.n)]).flat());
+  return [
+    h('div', { class: 'row' }, h('h1', null, 'מפת תיקיות'),
+      map.drives.length > 1 ? h('div', { class: 'drives', role: 'group', 'aria-label': 'כונן' }, ...map.drives.map((d, i) => h('button', { class: 'btn', 'aria-pressed': String(i === map.drive), onclick: () => { map.drive = i; map.path = []; render(); } }, h('bdi', null, d.root.replace(/\\$/, '')), ' · ' + fmt(d.total)))) : null,
+      h('button', { class: 'btn push', onclick: () => window.rc.open(fullPath()) }, icon('ti-folder-open'), 'פתח בסייר')),
+    crumbs,
+    h('p', { class: 'sub' }, h('bdi', null, node.n || dr.root), ` · ${fmt(node.s)} · לחיצה על ריבוע נכנסת פנימה. המפה מהסריקה העמוקה של ${when(S.deep.at)}.`),
+    h('div', { class: 'tm', id: 'tm', role: 'list', 'aria-label': 'תיקיות וקבצים לפי גודל' }),
+    h('div', { class: 'legend', 'aria-hidden': 'true' },
+      h('span', null, h('span', { class: 'sw', style: 'background:#ff9a3c' }), 'תיקייה (כהה יותר = גדולה יותר)'),
+      h('span', null, h('span', { class: 'sw', style: 'background:#d9c2ad' }), 'קובץ'),
+      h('span', null, h('span', { class: 'sw', style: 'background:#2b2f4a' }), 'קטנים יחד')),
+  ];
+}
+function currentNode() { const dr = map.drives[map.drive]; return map.path.length ? map.path[map.path.length - 1] : dr.tree; }
+function fullPath() { const dr = map.drives[map.drive]; return [dr.root.replace(/\\$/, '')].concat(map.path.map(n => n.n)).join('\\') + (map.path.length ? '' : '\\'); }
+async function openNode(c) {
+  if (c.f || c.o) return;
+  if (!c.c || c.m) { // deeper than the deep scan kept - measured now
+    const p = fullPath().replace(/\\$/, '') + '\\' + c.n;
+    toast('מודד את ' + c.n + '...', 3000);
+    const live = await window.rc.mapDir(p);
+    if (!live) return;
+    c.c = live.c; delete c.m;
+  }
+  map.path.push(c); render();
+}
+// squarified treemap (Bruls et al.) laid out right-to-left
+function squarify(kids, x, y, w, hgt) {
+  const total = kids.reduce((a, c) => a + c.s, 0), out = [];
+  if (!total) return out;
+  const scale = (w * hgt) / total;
+  let rest = kids.map(c => ({ c, a: c.s * scale })).filter(r => r.a > 0);
+  const worst = (row, side) => { const s = row.reduce((a, r) => a + r.a, 0); let mx = 0; for (const r of row) { const v = Math.max(side * side * r.a / (s * s), (s * s) / (side * side * r.a)); if (v > mx) mx = v; } return mx; };
+  while (rest.length) {
+    const side = Math.min(w, hgt);
+    let row = [rest[0]], i = 1;
+    while (i < rest.length && worst(row.concat(rest[i]), side) <= worst(row, side)) { row.push(rest[i]); i++; }
+    rest = rest.slice(i);
+    const s = row.reduce((a, r) => a + r.a, 0);
+    if (w >= hgt) { const cw = s / hgt; let cy = y; for (const r of row) { const ch = r.a / cw; out.push({ c: r.c, x: x + w - cw, y: cy, w: cw, h: ch }); cy += ch; } w -= cw; }
+    else { const ch = s / w; let cx = x + w; for (const r of row) { const rw = r.a / ch; cx -= rw; out.push({ c: r.c, x: cx, y, w: rw, h: ch }); } y += ch; hgt -= ch; }
+  }
+  return out;
+}
+function drawMap() {
+  const box = $('#tm'); if (!box || !map.drives) return;
+  const node = currentNode(), kids = (node.c || []).filter(c => c.s > 0).sort((a, b) => (a.o ? 1 : 0) - (b.o ? 1 : 0) || b.s - a.s); // 'small ones together' last
+  const W = box.clientWidth, H = box.clientHeight;
+  if (!kids.length) { box.replaceChildren(h('div', { class: 'empty' }, icon('ti-folder'), 'אין כאן קבצים או תיקיות מעל 1MB')); return; }
+  const rects = squarify(kids, 0, 0, W, H);
+  const max = Math.max(...kids.filter(c => !c.f && !c.o).map(c => c.s), 1);
+  box.replaceChildren(...rects.map(({ c, x, y, w, h: hh }) => {
+    const t = Math.sqrt(c.s / max);
+    const bg = c.o ? '#2b2f4a' : c.f ? '#d9c2ad' : `hsl(${28 - t * 6} ${100}% ${80 - t * 22}%)`;
+    const cls = 'r' + (c.o ? ' other' : '') + (w < 90 || hh < 46 ? ' small' : '') + (w < 50 || hh < 30 ? ' tiny' : '');
+    const label = c.o ? `${c.o} קטנים יחד` : c.n;
+    const el = h(c.o || c.f ? 'div' : 'button', { class: cls, role: 'listitem', style: `left:${x}px;top:${y}px;width:${w}px;height:${hh}px;background:${bg}`, title: `${label} · ${fmt(c.s)}`,
+      'aria-label': `${c.f ? 'קובץ' : c.o ? '' : 'תיקייה'} ${label}, ${fmt(c.s)}`, onclick: c.o || c.f ? null : () => openNode(c) },
+      h('span', { class: 'nm' }, label), h('span', { class: 'sz' }, fmt(c.s)));
+    return el;
+  }));
+}
+window.addEventListener('resize', () => { if (tab === 'map') drawMap(); });
 
 /* ---------- schedule + alerts ---------- */
 function viewSched() {
@@ -216,6 +330,13 @@ window.rc.onScanError(e => toast('הסריקה נכשלה: ' + e));
 window.rc.onCleanBusy(v => { S.cleaning = v; });
 window.rc.onCleanProgress(p => { progress = `מנקה... ${p.done} מתוך ${p.of}`; });
 window.rc.onDisk(d => { S.disk = d; });
+window.rc.onDeepBusy(v => { S.deepRunning = v; if (tab === 'clean' && view === 'cards') render(); });
+window.rc.onDeepProgress(p => {
+  deepProg = p;
+  const old = document.querySelector('.prog');
+  if (old && tab === 'clean' && view === 'cards') old.replaceWith(viewProgress());
+});
+window.rc.onDeepDone(d => { S.deep = d; map.drives = null; map.path = []; if (!(tab === 'clean' && view === 'list')) render(); });
 window.rc.onUpdate(v => {
   const t = $('#toast'); t.replaceChildren('גרסה ' + v + ' מוכנה. ', h('button', { class: 'btn', onclick: () => window.rc.installUpdate() }, 'הפעל מחדש ועדכן')); t.hidden = false;
 });

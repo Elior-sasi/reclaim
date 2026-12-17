@@ -95,6 +95,43 @@ Start-Sleep 2; Shot '2-after-clean'
 $page = Invoke-WebRequest 'http://127.0.0.1:18095/' -UseBasicParsing
 Check ($page.Content -match 'Reclaim') 'phone page served'
 
+# ---------- deep scan ----------
+function RandFile($path, $mb, $when, $seed) {
+  New-Item -ItemType Directory -Force (Split-Path $path) | Out-Null
+  $b = New-Object byte[] ($mb * 1MB); (New-Object Random $seed).NextBytes($b); [IO.File]::WriteAllBytes($path, $b)
+  if ($when) { (Get-Item $path).LastWriteTime = $when }
+}
+$orig = Join-Path $env:USERPROFILE 'Documents\e2e-film.mkv'
+$copy = Join-Path $dl 'e2e-film (1).mkv'
+RandFile $orig 3 $older 7
+RandFile $copy 3 $null 7
+$inst = Join-Path $dl 'Reclaim-Setup-0.9.0.exe'; RandFile $inst 2 $older 11
+$adobe = Join-Path $env:APPDATA 'Adobe\Common\Media Cache Files\e2e.cfa'; RandFile $adobe 4 $older 12
+$model = Join-Path $env:USERPROFILE '.cache\whisper\e2etiny.pt'; RandFile $model 60 $older 13
+Invoke-RestMethod "$api/deep" -Method Post -Headers $h -ContentType 'application/json' -Body '{}' | Out-Null
+$t0 = Get-Date; $st = $null
+do { Start-Sleep 10; $st = Invoke-RestMethod "$api/state" -Headers $h } while (($st.deepRunning -or -not $st.deep) -and ((Get-Date) - $t0).TotalMinutes -lt 35)
+Check ($st.deep -and -not $st.deepRunning) ("deep scan finished in {0:N0}s, {1:N0} files" -f ($st.deep.ms / 1000), $st.deep.files)
+$di = @($st.deep.items)
+$di | ForEach-Object { Write-Host ("DEEP {0,-8} {1,9:N1}MB safe={2} {3} | {4}" -f $_.cat, ($_.size / 1MB), $_.safe, $_.title, $_.note) }
+$dup = $di | Where-Object { $_.cat -eq 'dup' -and (@($_.targets) -contains $copy) }
+Check ($dup) 'duplicate copy found'
+Check ($dup -and -not (@($dup.targets) -contains $orig) -and $dup.keep -eq $orig) 'the original (in Documents, older) is the one that stays'
+Check ($dup -and -not $dup.checked) 'duplicates not ticked by themselves'
+$ins = $di | Where-Object { $_.cat -eq 'inst' -and $_.title -eq 'Reclaim-Setup-0.9.0.exe' }
+Check ($ins -and $ins.safe) 'old installer of an installed program (Reclaim) found as safe'
+Check ($di | Where-Object { $_.cat -eq 'adobe' }) 'Adobe media cache found'
+$ai = $di | Where-Object { $_.cat -eq 'ai' -and $_.title -like '*e2etiny*' }
+Check ($ai -and -not $ai.checked) 'AI model found, not ticked'
+Check (@($st.deep.drives).Count -ge 1) 'folder map built for the drives'
+Start-Sleep 2; Shot '3-deep-done'
+$r = Invoke-RestMethod "$api/clean" -Method Post -Headers $h -ContentType 'application/json' -Body (@{ ids = @($dup.id, $ins.id) } | ConvertTo-Json)
+Check ($r.ok) 'deep clean ok'
+Check (-not (Test-Path $copy)) 'duplicate copy moved to the Recycle Bin'
+Check (Test-Path $orig) 'original kept'
+Check (-not (Test-Path $inst)) 'old installer moved to the Recycle Bin'
+Check (Test-Path $adobe) 'Adobe cache (not chosen) still there'
+
 Stop-Process -Id $app.Id -Force -ErrorAction SilentlyContinue
 Get-Process Reclaim -ErrorAction SilentlyContinue | Stop-Process -Force
 Write-Host 'E2E OK'

@@ -34,6 +34,23 @@ jobs:
           if (-not $r.ok -or -not $r.disk.total) { throw "scan failed" }
           if (-not $r.remote.on) { throw "phone remote did not start" }
           Write-Host "APP SMOKE OK"
+      - name: Test - deep scan engine (fake profile)
+        run: node test/deep-test.js
+      - name: Test - delete on next restart registers files with Windows, and the admin script parses
+        shell: pwsh
+        run: |
+          $f = Join-Path $env:RUNNER_TEMP 'reclaim-locked-test.bin'; Set-Content $f 'x'
+          $l = Join-Path $env:RUNNER_TEMP 'list.txt'; Set-Content $l $f -Encoding utf8
+          node -e "process.stdout.write(require('./deep').rebootDeleteScript(process.argv[1]))" $l | Set-Content "$env:RUNNER_TEMP\rd.ps1" -Encoding utf8
+          powershell -NoProfile -ExecutionPolicy Bypass -File "$env:RUNNER_TEMP\rd.ps1"
+          if ($LASTEXITCODE) { throw "script failed $LASTEXITCODE" }
+          $pend = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager' -Name PendingFileRenameOperations).PendingFileRenameOperations
+          if (-not ($pend | Where-Object { $_ -like "*reclaim-locked-test.bin" })) { $pend; throw "not registered for deletion at restart" }
+          Write-Host "REBOOT DELETE OK"
+          node -e "process.stdout.write(require('./deep').adminScript(['wu','old','font']))" | Set-Content "$env:RUNNER_TEMP\adm.ps1"
+          $err = $null; [void][System.Management.Automation.Language.Parser]::ParseFile("$env:RUNNER_TEMP\adm.ps1", [ref]$null, [ref]$err)
+          if ($err) { $err; throw "admin script does not parse" }
+          Write-Host "ADMIN SCRIPT OK"
       - name: Package
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -5,7 +5,7 @@
   "main": "main.js",
   "scripts": {
     "start": "electron .",
-    "test": "node test/scan-test.js"
+    "test": "node test/scan-test.js && node test/deep-test.js"
   },
   "author": "אליאור מצליח סאסי",
   "productName": "Reclaim",
@@ -26,6 +26,7 @@
       "main.js",
       "preload.js",
       "scan.js",
+      "deep.js",
       "remote.js",
       "app/**",
       "build/icons/**",

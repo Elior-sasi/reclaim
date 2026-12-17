@@ -288,4 +288,4 @@ async function disk() {
   } catch (_) { return { root, free: 0, total: 0 }; }
 }
 
-module.exports = { scan, disk, emptyRecycleBin, measure, inside, paths, belongsTo, DEFAULTS };
+module.exports = { scan, disk, emptyRecycleBin, measure, inside, paths, belongsTo, installedPrograms, DEFAULTS };

@@ -9,7 +9,7 @@ const crypto = require('crypto');
 const PRIVATE = [/^127\./, /^10\./, /^192\.168\./, /^172\.(1[6-9]|2\d|3[01])\./, /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./, /^::1$/, /^f[cd]/i, /^fe80:/i];
 const isPrivate = ip => { const a = String(ip || '').replace(/^::ffff:/, ''); return PRIVATE.some(r => r.test(a)); };
 
-function create({ readJson, writeJson, appDir, state, scan, clean, iconFile }) {
+function create({ readJson, writeJson, appDir, state, scan, deep, clean, iconFile }) {
   let cfg = Object.assign({ port: 18095, token: '' }, readJson('remote.json', {}));
   if (!cfg.token) { cfg.token = crypto.randomBytes(18).toString('base64url'); writeJson('remote.json', cfg); }
   let server = null, lastErr = '', version = 0;
@@ -51,8 +51,9 @@ function create({ readJson, writeJson, appDir, state, scan, clean, iconFile }) {
     if (req.method !== 'POST') { r.writeHead(405); r.end(); return; }
     const b = await body(req);
     if (u.pathname === '/api/scan') { scan(); json(r, 200, { ok: true }); return; }
+    if (u.pathname === '/api/deep') { deep(); json(r, 200, { ok: true }); return; }
     if (u.pathname === '/api/clean') {
-      const s = await state(); const items = (s.last && s.last.items) || [];
+      const s = await state(); const items = ((s.last && s.last.items) || []).concat((s.deep && s.deep.items) || []);
       // the phone sends a category ("all safe") or item ids - never paths
       const ids = b.cat ? items.filter(i => i.safe && (b.cat === 'all' || i.cat === b.cat)).map(i => i.id) : (b.ids || []).filter(id => items.some(i => i.id === id));
       json(r, 200, await clean(ids)); return;
