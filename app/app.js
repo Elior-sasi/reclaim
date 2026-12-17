@@ -3,7 +3,6 @@ const $ = s => document.querySelector(s);
 const main = $('#main');
 let S = { last: null, deep: null, settings: {}, disk: { free: 0, total: 0 }, scanning: false, cleaning: false, deepRunning: false, history: [] };
 let tab = 'clean', view = 'cards', listCat = 'all', checked = new Set(), progress = '', deepProg = null;
-let map = { drives: null, drive: 0, path: [] }; // treemap: chosen drive + the folders opened under it
 
 const GB = 1024 ** 3;
 const fmt = b => b >= 1024 * GB ? (b / 1024 / GB).toFixed(1) + 'TB' : b >= GB ? (b / GB).toFixed(b >= 10 * GB ? 0 : 1) + 'GB' : b >= 1024 ** 2 ? Math.round(b / 1024 ** 2) + 'MB' : Math.max(0, Math.round((b || 0) / 1024)) + 'KB';
@@ -45,7 +44,7 @@ function render() {
   document.querySelectorAll('nav.side button').forEach(b => b.dataset.tab === tab ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'));
   const v = { clean: view === 'list' ? viewList : viewCards, map: viewMap, protect: viewProtect, sched: viewSched, phone: viewPhone, settings: viewSettings }[tab];
   main.replaceChildren(...v().filter(x => x != null && x !== false));
-  if (tab === 'map') requestAnimationFrame(drawMap);
+  if (tab === 'map') requestAnimationFrame(() => window.mapAfterRender && window.mapAfterRender());
 }
 
 /* ---------- cleaning: hero + tiles ---------- */
@@ -173,79 +172,8 @@ async function cleanIds(ids) {
   await refresh();
 }
 
-/* ---------- folder map (treemap) ---------- */
-function viewMap() {
-  if (!S.deep) return [h('h1', null, 'מפת תיקיות'), h('div', { class: 'empty' }, icon('ti-chart-treemap'), h('p', null, 'המפה נבנית בסריקה העמוקה.'),
-    h('button', { class: 'btn pri big', onclick: () => { tab = 'clean'; S.deepRunning = true; deepProg = null; window.rc.deepStart(); render(); } }, icon('ti-radar-2'), 'סריקה עמוקה'))];
-  if (!map.drives) { window.rc.mapGet().then(d => { map.drives = d || []; render(); }); return [h('h1', null, 'מפת תיקיות'), h('p', { class: 'sub' }, 'טוען...')]; }
-  const dr = map.drives[map.drive];
-  const node = currentNode();
-  const crumbs = h('nav', { class: 'crumbs', 'aria-label': 'מיקום במפה' },
-    h('button', { onclick: () => { map.path = []; render(); }, 'aria-current': map.path.length ? null : 'location' }, h('bdi', null, dr.root.replace(/\\$/, ''))),
-    ...map.path.map((n, i) => [h('span', { 'aria-hidden': 'true' }, '›'), h('button', { onclick: () => { map.path = map.path.slice(0, i + 1); render(); }, 'aria-current': i === map.path.length - 1 ? 'location' : null }, n.n)]).flat());
-  return [
-    h('div', { class: 'row' }, h('h1', null, 'מפת תיקיות'),
-      map.drives.length > 1 ? h('div', { class: 'drives', role: 'group', 'aria-label': 'כונן' }, ...map.drives.map((d, i) => h('button', { class: 'btn', 'aria-pressed': String(i === map.drive), onclick: () => { map.drive = i; map.path = []; render(); } }, h('bdi', null, d.root.replace(/\\$/, '')), ' · ' + fmt(d.total)))) : null,
-      h('button', { class: 'btn push', onclick: () => window.rc.open(fullPath()) }, icon('ti-folder-open'), 'פתח בסייר')),
-    crumbs,
-    h('p', { class: 'sub' }, h('bdi', null, node.n || dr.root), ` · ${fmt(node.s)} · לחיצה על ריבוע נכנסת פנימה. המפה מהסריקה העמוקה של ${when(S.deep.at)}.`),
-    h('div', { class: 'tm', id: 'tm', role: 'list', 'aria-label': 'תיקיות וקבצים לפי גודל' }),
-    h('div', { class: 'legend', 'aria-hidden': 'true' },
-      h('span', null, h('span', { class: 'sw', style: 'background:#ff9a3c' }), 'תיקייה (כהה יותר = גדולה יותר)'),
-      h('span', null, h('span', { class: 'sw', style: 'background:#d9c2ad' }), 'קובץ'),
-      h('span', null, h('span', { class: 'sw', style: 'background:#2b2f4a' }), 'קטנים יחד')),
-  ];
-}
-function currentNode() { const dr = map.drives[map.drive]; return map.path.length ? map.path[map.path.length - 1] : dr.tree; }
-function fullPath() { const dr = map.drives[map.drive]; return [dr.root.replace(/\\$/, '')].concat(map.path.map(n => n.n)).join('\\') + (map.path.length ? '' : '\\'); }
-async function openNode(c) {
-  if (c.f || c.o) return;
-  if (!c.c || c.m) { // deeper than the deep scan kept - measured now
-    const p = fullPath().replace(/\\$/, '') + '\\' + c.n;
-    toast('מודד את ' + c.n + '...', 3000);
-    const live = await window.rc.mapDir(p);
-    if (!live) return;
-    c.c = live.c; delete c.m;
-  }
-  map.path.push(c); render();
-}
-// squarified treemap (Bruls et al.) laid out right-to-left
-function squarify(kids, x, y, w, hgt) {
-  const total = kids.reduce((a, c) => a + c.s, 0), out = [];
-  if (!total) return out;
-  const scale = (w * hgt) / total;
-  let rest = kids.map(c => ({ c, a: c.s * scale })).filter(r => r.a > 0);
-  const worst = (row, side) => { const s = row.reduce((a, r) => a + r.a, 0); let mx = 0; for (const r of row) { const v = Math.max(side * side * r.a / (s * s), (s * s) / (side * side * r.a)); if (v > mx) mx = v; } return mx; };
-  while (rest.length) {
-    const side = Math.min(w, hgt);
-    let row = [rest[0]], i = 1;
-    while (i < rest.length && worst(row.concat(rest[i]), side) <= worst(row, side)) { row.push(rest[i]); i++; }
-    rest = rest.slice(i);
-    const s = row.reduce((a, r) => a + r.a, 0);
-    if (w >= hgt) { const cw = s / hgt; let cy = y; for (const r of row) { const ch = r.a / cw; out.push({ c: r.c, x: x + w - cw, y: cy, w: cw, h: ch }); cy += ch; } w -= cw; }
-    else { const ch = s / w; let cx = x + w; for (const r of row) { const rw = r.a / ch; cx -= rw; out.push({ c: r.c, x: cx, y, w: rw, h: ch }); } y += ch; hgt -= ch; }
-  }
-  return out;
-}
-function drawMap() {
-  const box = $('#tm'); if (!box || !map.drives) return;
-  const node = currentNode(), kids = (node.c || []).filter(c => c.s > 0).sort((a, b) => (a.o ? 1 : 0) - (b.o ? 1 : 0) || b.s - a.s); // 'small ones together' last
-  const W = box.clientWidth, H = box.clientHeight;
-  if (!kids.length) { box.replaceChildren(h('div', { class: 'empty' }, icon('ti-folder'), 'אין כאן קבצים או תיקיות מעל 1MB')); return; }
-  const rects = squarify(kids, 0, 0, W, H);
-  const max = Math.max(...kids.filter(c => !c.f && !c.o).map(c => c.s), 1);
-  box.replaceChildren(...rects.map(({ c, x, y, w, h: hh }) => {
-    const t = Math.sqrt(c.s / max);
-    const bg = c.o ? '#2b2f4a' : c.f ? '#d9c2ad' : `hsl(${28 - t * 6} ${100}% ${80 - t * 22}%)`;
-    const cls = 'r' + (c.o ? ' other' : '') + (w < 90 || hh < 46 ? ' small' : '') + (w < 50 || hh < 30 ? ' tiny' : '');
-    const label = c.o ? `${c.o} קטנים יחד` : c.n;
-    const el = h(c.o || c.f ? 'div' : 'button', { class: cls, role: 'listitem', style: `left:${x}px;top:${y}px;width:${w}px;height:${hh}px;background:${bg}`, title: `${label} · ${fmt(c.s)}`,
-      'aria-label': `${c.f ? 'קובץ' : c.o ? '' : 'תיקייה'} ${label}, ${fmt(c.s)}`, onclick: c.o || c.f ? null : () => openNode(c) },
-      h('span', { class: 'nm' }, label), h('span', { class: 'sz' }, fmt(c.s)));
-    return el;
-  }));
-}
-window.addEventListener('resize', () => { if (tab === 'map') drawMap(); });
+/* the folder map lives in map.js */
+
 
 /* ---------- protection (Microsoft Defender) ---------- */
 let DEF = null, defBusy = null;
@@ -387,7 +315,7 @@ window.rc.onDeepProgress(p => {
   const old = document.querySelector('.prog');
   if (old && tab === 'clean' && view === 'cards') old.replaceWith(viewProgress());
 });
-window.rc.onDeepDone(d => { S.deep = d; map.drives = null; map.path = []; if (!(tab === 'clean' && view === 'list')) render(); });
+window.rc.onDeepDone(d => { S.deep = d; window.mapReset && window.mapReset(); if (!(tab === 'clean' && view === 'list')) render(); });
 window.rc.onUpdate(v => {
   const t = $('#toast'); t.replaceChildren('גרסה ' + v + ' מוכנה. ', h('button', { class: 'btn', onclick: () => window.rc.installUpdate() }, 'הפעל מחדש ועדכן')); t.hidden = false;
 });

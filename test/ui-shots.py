@@ -42,14 +42,14 @@ state = dict(settings=dict(protected=[r'C:\Users\ASUS\AI-Projects'], weekly=True
   scanning=False, cleaning=False, next=now+4*86400e3, version='1.4.0', deep=None, deepRunning=False, remote=dict(on=True, url='http://192.168.1.20:18095/#t=abc', tailscale='http://100.88.1.5:18095/#t=abc', qr='', err=''))
 mock = "const ST=" + json.dumps(state) + ";const DRIVES=" + json.dumps(drives) + ";const DEEP=" + json.dumps(DEEPSTATE) + ";const DEF=" + json.dumps(DEFSTATE) + """;
 window.rc={state:async()=>ST,scan:async()=>ST.last,clean:async()=>({ok:true,moved:9e9,failed:2}),settings:async p=>({settings:Object.assign(ST.settings,p),next:ST.next,remote:ST.remote}),
-pickFolder:async()=>null,reveal:()=>{},testPush:async()=>true,newTopic:async()=>'x',installUpdate:()=>{},onScanDone(){},onScanBusy(){},onScanError(){},onCleanBusy(){},onCleanProgress(){},onDisk(){},onUpdate(){},onDeepBusy(){},onDeepProgress(){},onDeepDone(){},deepStart(){},deepCancel(){},mapGet:async()=>DRIVES,defStatus:async()=>DEF,defRun:async()=>({ok:true,res:'ok'}),defOffline:async()=>({ok:false}),defOpen(){},onDefBusy(){},mapDir:async()=>null,open(){}};
+pickFolder:async()=>null,reveal:()=>{},testPush:async()=>true,newTopic:async()=>'x',installUpdate:()=>{},onScanDone(){},onScanBusy(){},onScanError(){},onCleanBusy(){},onCleanProgress(){},onDisk(){},onUpdate(){},onDeepBusy(){},onDeepProgress(){},onDeepDone(){},deepStart(){},deepCancel(){},mapGet:async()=>window.GEN(),filesQuery:async q=>({total:window.LIST.length,bytes:window.LIST.reduce((a,f)=>a+f.s,0),rows:window.LIST.filter(f=>!q.text||f.p.toLowerCase().includes(q.text.toLowerCase())).slice(0,40)}),fsOpen(){},fsReveal(){},fsCopy:async()=>true,fsTrash:async()=>({ok:false}),scanFolder:async()=>null,exportCsv:async()=>true,defStatus:async()=>DEF,defRun:async()=>({ok:true,res:'ok'}),defOffline:async()=>({ok:false}),defOpen(){},onDefBusy(){},mapDir:async()=>null,open(){}};
 if(location.search==='?deep')ST.deep=DEEP; if(location.search==='?run'){ST.deepRunning=true}"""
 out = sys.argv[1]
 with sync_playwright() as p:
     b = p.chromium.launch(executable_path='/usr/bin/google-chrome')
     for scheme in ['dark', 'light']:
-        pg = b.new_page(viewport={'width': 1180, 'height': 780}, color_scheme=scheme)
-        pg.add_init_script(mock)
+        pg = b.new_page(viewport={'width': 1400, 'height': 900}, color_scheme=scheme)
+        pg.add_init_script(mock); pg.add_init_script(path='/home/claude/reclaim/test/ui-map-sample.js')
         pg.goto('file:///home/claude/reclaim/app/index.html'); pg.wait_for_timeout(700)
         pg.screenshot(path=f'{out}/d-cards-{scheme}.png')
         if scheme == 'dark':
@@ -59,7 +59,9 @@ with sync_playwright() as p:
             pg.goto('file:///home/claude/reclaim/app/index.html?deep'); pg.wait_for_timeout(700)
             pg.screenshot(path=f'{out}/d-deep.png', full_page=True)
             pg.click('nav button[data-tab=map]'); pg.wait_for_timeout(700); pg.screenshot(path=f'{out}/d-map.png')
-            pg.click('#tm button >> nth=0'); pg.wait_for_timeout(500); pg.screenshot(path=f'{out}/d-map2.png')
+            pg.mouse.click(700, 560); pg.wait_for_timeout(400); pg.screenshot(path=f'{out}/d-map-sel.png')
+            pg.mouse.click(700, 560, button='right'); pg.wait_for_timeout(300); pg.screenshot(path=f'{out}/d-map-menu.png')
+            pg.keyboard.press('Escape'); pg.click('text=הקבצים הכי גדולים'); pg.wait_for_timeout(500); pg.screenshot(path=f'{out}/d-files.png')
             pg.click('nav button[data-tab=protect]'); pg.wait_for_timeout(700); pg.screenshot(path=f'{out}/d-protect.png', full_page=True)
             pg.click('nav button[data-tab=clean]'); pg.wait_for_timeout(300)
             pg.click('text=כל מה שנמצא'); pg.wait_for_timeout(300); pg.screenshot(path=f'{out}/d-list.png', full_page=True)

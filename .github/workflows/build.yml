@@ -36,6 +36,14 @@ jobs:
           Write-Host "APP SMOKE OK"
       - name: Test - deep scan engine (fake profile)
         run: node test/deep-test.js
+      - name: Test - fast MFT scan of the real C drive agrees with the folder walk
+        shell: pwsh
+        run: |
+          $env:TOL = '0.01'
+          node test/mft-test.js '\\.\C:' 'C:\' 'Program Files\Git'
+          if ($LASTEXITCODE) { throw "mft test failed" }
+          node test/mft-test.js '\\.\C:' 'C:\' 'Windows\System32\drivers'
+          if ($LASTEXITCODE) { throw "mft test failed" }
       - name: Test - reading Microsoft Defender status and threat history
         shell: pwsh
         run: |

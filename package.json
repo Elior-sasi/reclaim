@@ -27,6 +27,7 @@
       "preload.js",
       "scan.js",
       "deep.js",
+      "mft.js",
       "defender.js",
       "remote.js",
       "app/**",

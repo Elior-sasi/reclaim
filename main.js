@@ -1,6 +1,6 @@
 // Reclaim - Electron main: window, tray with free space, weekly scan, low-space alert, cleaning to the Recycle Bin,
 // phone notifications (ntfy) and the phone remote (remote.js), self-update from GitHub releases.
-const { app, BrowserWindow, ipcMain, Tray, Menu, nativeImage, Notification, shell, dialog, screen } = require('electron');
+const { app, BrowserWindow, ipcMain, Tray, Menu, nativeImage, Notification, shell, dialog, screen, clipboard } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const https = require('https');
@@ -10,6 +10,19 @@ const DF = require('./defender');
 const { execFile } = require('child_process');
 const os = require('os');
 
+// ---- elevated helper: `Reclaim.exe --reclaim-mft <job.json>` runs the deep scan with the fast MFT read, then exits ----
+const mftJob = process.argv.indexOf('--reclaim-mft');
+if (mftJob > 0) {
+  const job = JSON.parse(fs.readFileSync(process.argv[mftJob + 1], 'utf8'));
+  app.setPath('userData', path.join(path.dirname(job.out), 'reclaim-helper')); // never share the main app's profile
+  Object.assign(process.env, job.env); // the same profile paths as the app that asked (UAC may be another account)
+  let last = 0;
+  require('./deep').deepScan(Object.assign({}, job.options, { mft: true }), {
+    progress: p => { const n = Date.now(); if (n - last > 300) { last = n; try { fs.writeFileSync(job.progress, JSON.stringify(p)); } catch (_) {} } },
+    cancelled: () => fs.existsSync(job.cancel),
+  }).then(r => { fs.writeFileSync(job.out + '.part', JSON.stringify(r)); fs.renameSync(job.out + '.part', job.out); app.exit(0); },
+    e => { try { fs.writeFileSync(job.out + '.err', String(e && e.stack || e)); } catch (_) {} app.exit(1); });
+} else
 if (!app.requestSingleInstanceLock()) { app.quit(); process.exit(0); }
 app.setAppUserModelId('il.eliorsasi.reclaim');
 
@@ -17,7 +30,7 @@ const dataDir = () => app.getPath('userData');
 const readJson = (f, d) => { try { return JSON.parse(fs.readFileSync(path.join(dataDir(), f), 'utf8')); } catch (_) { return d; } };
 const writeJson = (f, v) => { try { fs.mkdirSync(dataDir(), { recursive: true }); fs.writeFileSync(path.join(dataDir(), f), JSON.stringify(v, null, 1)); } catch (_) {} };
 
-const DEF = { protected: [], weekly: true, weeklyDay: 0, weeklyHour: 10, lowOn: true, lowGB: 20, ntfy: '', login: true, remote: true, tempMinAgeHours: 24 };
+const DEF = { fastScan: true, protected: [], weekly: true, weeklyDay: 0, weeklyHour: 10, lowOn: true, lowGB: 20, ntfy: '', login: true, remote: true, tempMinAgeHours: 24 };
 let settings = Object.assign({}, DEF, readJson('settings.json', {}));
 let last = readJson('last-scan.json', null);
 let deep = readJson('last-deep.json', null); // { at, items, drives:[{root,total,free,tree}] }
@@ -42,6 +55,8 @@ function createWindow() {
   });
   win.removeMenu();
   win.loadFile(path.join(__dirname, 'app', 'index.html'));
+  const t = String(process.env.RECLAIM_SHOW_TAB || '').replace(/[^a-z]/g, ''); // tests: open a tab
+  if (t) win.webContents.once('did-finish-load', () => setTimeout(() => win.webContents.executeJavaScript(`document.querySelector('nav button[data-tab="${t}"]').click()`).catch(() => {}), 1500));
   win.on('close', e => { if (!quitting) { e.preventDefault(); win.hide(); } });
 }
 function show() { if (!win) createWindow(); win.show(); win.focus(); }
@@ -153,15 +168,42 @@ async function clean(ids) {
 }
 
 /* ---------- deep scan (button only) ---------- */
-function deepSummary() { return deep ? { at: deep.at, ms: deep.ms, cancelled: deep.cancelled, files: deep.files, items: deep.items, drives: deep.drives.map(d => ({ root: d.root, total: d.total, free: d.free })) } : null; }
+function deepSummary() { return deep ? { at: deep.at, ms: deep.ms, cancelled: deep.cancelled, files: deep.files, items: deep.items, drives: deep.drives.map(d => ({ root: d.root, total: d.total, free: d.free, fast: !!d.fast, folder: !!d.folder })) } : null; }
+let fileList = readJson('last-files.json', []); // files ≥1MB from the last deep scan, for "the biggest files" + search
+function finishDeep(r) {
+  fileList = r.list || []; delete r.list; writeJson('last-files.json', fileList);
+  deep = r; writeJson('last-deep.json', deep);
+  if (!r.cancelled) { const sz = r.items.reduce((a, i) => a + i.size, 0); notify('הסריקה העמוקה הסתיימה', `נמצאו ${fmt(sz)} שאפשר לבדוק.` + (r.drives.some(d => d.fast) ? ` · ${Math.round(r.ms / 1000)} שניות` : '')); }
+  send('deep:done', deepSummary()); return deepSummary();
+}
+// the fast scan reads the disk itself, which Windows allows only to an admin: one UAC prompt, then a helper copy of Reclaim does the work
+async function deepViaHelper() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'reclaim-job-'));
+  const job = { out: path.join(dir, 'out.json'), progress: path.join(dir, 'progress.json'), cancel: path.join(dir, 'cancel'),
+    env: (({ home, local, roaming, temp, downloads }) => ({ RECLAIM_HOME: home, RECLAIM_LOCALAPPDATA: local, RECLAIM_APPDATA: roaming, RECLAIM_TEMP: temp, RECLAIM_DOWNLOADS: downloads }))(S.paths()),
+    options: { protected: settings.protected, progs: await S.installedPrograms() } };
+  const jf = path.join(dir, 'job.json'); fs.writeFileSync(jf, JSON.stringify(job));
+  const args = (app.isPackaged ? [] : [app.getAppPath()]).concat(['--reclaim-mft', jf]).map(a => "'" + a.replace(/'/g, "''") + "'").join(',');
+  const cmd = `try { $p = Start-Process -FilePath '${process.execPath.replace(/'/g, "''")}' -ArgumentList ${args} -Verb RunAs -Wait -PassThru -WindowStyle Hidden; exit $p.ExitCode } catch { exit 1223 }`;
+  const poll = setInterval(() => { try { send('deep:progress', JSON.parse(fs.readFileSync(job.progress, 'utf8'))); } catch (_) {} if (deepStop) try { fs.writeFileSync(job.cancel, '1'); } catch (_) {} }, 400);
+  const code = await new Promise(res => execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', cmd], { windowsHide: true, timeout: 4 * 3600e3 }, e => res(e ? e.code : 0)));
+  clearInterval(poll);
+  let r = null; try { r = JSON.parse(fs.readFileSync(job.out, 'utf8')); } catch (_) {}
+  try { fs.rmSync(dir, { recursive: true, force: true }); } catch (_) {}
+  return { r, declined: code === 1223 };
+}
 function runDeep() {
   if (deepRun) return deepRun;
   deepStop = false; send('deep:busy', true); remote && remote.changed();
-  deepRun = D.deepScan(settings, { progress: p => send('deep:progress', p), cancelled: () => deepStop }).then(r => {
-    deep = r; writeJson('last-deep.json', deep);
-    if (!r.cancelled) { const sz = r.items.reduce((a, i) => a + i.size, 0); notify('הסריקה העמוקה הסתיימה', `נמצאו ${fmt(sz)} שאפשר לבדוק.`); }
-    send('deep:done', deepSummary()); return deepSummary();
-  }).catch(e => { send('scan:error', String(e && e.message || e)); return deepSummary(); })
+  deepRun = (async () => {
+    if (process.platform === 'win32' && settings.fastScan !== false) {
+      const h = await deepViaHelper();
+      if (h.r) return finishDeep(h.r);
+      if (deepStop) return deepSummary();
+      send('deep:progress', { phase: 'walk', at: h.declined ? 'לא אושרה הרשאת מנהל - סורק בדרך הרגילה (איטית יותר)' : 'הסריקה המהירה לא הצליחה - סורק בדרך הרגילה' });
+    }
+    return finishDeep(await D.deepScan(Object.assign({}, settings), { progress: p => send('deep:progress', p), cancelled: () => deepStop }));
+  })().catch(e => { send('scan:error', String(e && e.message || e)); return deepSummary(); })
     .finally(() => { deepRun = null; send('deep:busy', false); refreshTray(); });
   return deepRun;
 }
@@ -238,6 +280,70 @@ ipcMain.handle('def:offline', async () => {
 });
 ipcMain.handle('def:open', () => shell.openExternal('windowsdefender://threat'));
 
+/* ---------- map: files list, actions, folder scan, export (WizTree-style) ---------- */
+const scannedRoots = () => ((deep && deep.drives) || []).map(d => d.root);
+const allowed = p => typeof p === 'string' && p.length > 2 && scannedRoots().some(r => S.inside(p, r));
+const isProtected = p => (settings.protected || []).some(r => S.inside(p, r) || S.inside(r, p));
+ipcMain.handle('files:query', (_e, q = {}) => {
+  const text = String(q.text || '').trim().toLowerCase(), exts = q.exts ? new Set(q.exts) : null, root = q.root || null;
+  let out = fileList;
+  if (root) out = out.filter(f => S.inside(f.p, root));
+  if (exts) out = out.filter(f => { const i = f.p.lastIndexOf('.'); return exts.has(i > 0 ? f.p.slice(i + 1).toLowerCase() : ''); });
+  if (text) { const parts = text.split(/\s+/); out = out.filter(f => { const l = f.p.toLowerCase(); return parts.every(t => l.includes(t)); }); }
+  const total = out.length, bytes = out.reduce((a, f) => a + f.s, 0);
+  out = [...out].sort(q.sort === 'date' ? (a, b) => b.t - a.t : q.sort === 'name' ? (a, b) => path.basename(a.p).localeCompare(path.basename(b.p), 'he') : (a, b) => b.s - a.s);
+  return { total, bytes, rows: out.slice(0, q.limit || 500) };
+});
+ipcMain.handle('fs:open', (_e, p) => { if (allowed(p)) shell.openPath(p); });
+ipcMain.handle('fs:reveal', (_e, p) => { if (allowed(p)) shell.showItemInFolder(p); });
+ipcMain.handle('fs:copy', (_e, text) => { if (typeof text === 'string') clipboard.writeText(text); return true; });
+// one file or folder to the Recycle Bin, from the map or the files list - asked first
+function dropFromDeep(p) {
+  fileList = fileList.filter(f => !S.inside(f.p, p));
+  for (const d of (deep && deep.drives) || []) {
+    if (!S.inside(p, d.root)) continue;
+    const rel = path.relative(d.root, p).split(/[\\/]/).filter(Boolean);
+    const chain = [d.tree]; let n = d.tree;
+    for (const part of rel) { n = n && (n.c || []).find(c => c.n.toLowerCase() === part.toLowerCase()); if (!n) break; chain.push(n); }
+    if (n && chain.length > 1) { const sz = n.s, k = n.k || 1; chain[chain.length - 2].c = chain[chain.length - 2].c.filter(c => c !== n); for (const a of chain.slice(0, -1)) { a.s -= sz; if (a.k) a.k -= k; } }
+  }
+  writeJson('last-deep.json', deep); writeJson('last-files.json', fileList);
+}
+ipcMain.handle('fs:trash', async (_e, p) => {
+  if (!allowed(p)) return { ok: false, err: 'לא נמצא בסריקה' };
+  if (isProtected(p)) return { ok: false, err: 'זו תיקייה מוגנת - שנה את זה בהגדרות' };
+  if (/^[a-z]:\\?$/i.test(p) || SYSPATH.test(p)) return { ok: false, err: 'את זה Reclaim לא מוחק - זה חלק מ-Windows' };
+  const r = await dialog.showMessageBox(win, { type: 'question', title: 'העברה לסל המחזור', buttons: ['העבר לסל המחזור', 'ביטול'], defaultId: 1, cancelId: 1,
+    message: 'להעביר לסל המחזור?', detail: p + '\n\nאפשר לשחזר מסל המחזור.' });
+  if (r.response !== 0) return { ok: false, err: '' };
+  try { await shell.trashItem(p); } catch (e) { return { ok: false, err: 'הקובץ בשימוש או חסום - אפשר לנסות שוב אחרי שסוגרים את התוכנה' }; }
+  dropFromDeep(p); refreshTray();
+  return { ok: true };
+});
+const SYSPATH = /^[a-z]:\\(windows|program files|program files \(x86\)|programdata|\$recycle\.bin|system volume information|recovery)(\\|$)/i;
+// one folder only (no admin, normal walk): shown in the map next to the drives
+ipcMain.handle('scan:folder', async (_e, p) => {
+  if (!p) { const r = await dialog.showOpenDialog(win, { properties: ['openDirectory'], title: 'בחר תיקייה למפה' }); if (r.canceled) return null; p = r.filePaths[0]; }
+  if (typeof p !== 'string' || !fs.existsSync(p)) return null;
+  const ctx = { home: S.paths().home, sysRoot: '', files: 0, bytes: 0, big: [], installers: [], adobe: [], types: {}, list: [], installerDirs: [], totalOf: () => 0, cancelled: () => false, tick: q => send('deep:progress', { phase: 'walk', at: q }), phase() {} };
+  const tree = await D.walkDrive(p, ctx);
+  tree.n = p;
+  const entry = { root: p, total: tree.s, free: 0, tree, types: ctx.types, folder: true };
+  if (!deep) deep = { at: Date.now(), ms: 0, items: [], drives: [], files: 0 };
+  deep.drives = deep.drives.filter(d => !(d.folder && d.root.toLowerCase() === p.toLowerCase())).concat(entry);
+  fileList = fileList.filter(f => !S.inside(f.p, p)).concat(ctx.list);
+  writeJson('last-deep.json', deep); writeJson('last-files.json', fileList);
+  return { drives: deep.drives };
+});
+ipcMain.handle('export:csv', async (_e, { name, rows }) => {
+  const r = await dialog.showSaveDialog(win, { title: 'ייצוא ל-CSV', defaultPath: path.join(app.getPath('documents'), (name || 'Reclaim') + '.csv'), filters: [{ name: 'CSV', extensions: ['csv'] }] });
+  if (r.canceled || !r.filePath) return false;
+  const esc = v => { const t = String(v == null ? '' : v); return /[",\n]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t; };
+  fs.writeFileSync(r.filePath, '\ufeff' + rows.map(row => row.map(esc).join(',')).join('\r\n'), 'utf8'); // BOM: Excel opens Hebrew right
+  shell.showItemInFolder(r.filePath);
+  return true;
+});
+
 ipcMain.handle('locked:get', () => locked.filter(t => fs.existsSync(t)));
 ipcMain.handle('locked:reboot', async () => {
   const list = locked.filter(t => fs.existsSync(t));
@@ -288,9 +394,10 @@ function setupUpdates() {
   setTimeout(check, 8000); setInterval(check, 30 * 60e3);
 }
 
-app.on('second-instance', show);
+if (mftJob < 0) app.on('second-instance', show);
 app.on('before-quit', () => { quitting = true; });
 app.whenReady().then(async () => {
+  if (mftJob > 0) return; // helper mode: no window, no tray
   createWindow();
   tray = new Tray(trayImg(false));
   tray.on('click', show);

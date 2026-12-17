@@ -124,6 +124,7 @@ Check ($di | Where-Object { $_.cat -eq 'adobe' }) 'Adobe media cache found'
 $ai = $di | Where-Object { $_.cat -eq 'ai' -and $_.title -like '*e2etiny*' }
 Check ($ai -and -not $ai.checked) 'AI model found, not ticked'
 Check (@($st.deep.drives).Count -ge 1) 'folder map built for the drives'
+Check ((@($st.deep.drives) | Where-Object { $_.root -eq 'C:\' }).fast) ('fast scan (MFT, through the admin helper) was used for C: - ' + [int]($st.deep.ms / 1000) + 's')
 Start-Sleep 2; Shot '3-deep-done'
 $r = Invoke-RestMethod "$api/clean" -Method Post -Headers $h -ContentType 'application/json' -Body (@{ ids = @($dup.id, $ins.id) } | ConvertTo-Json)
 Check ($r.ok) 'deep clean ok'
@@ -132,6 +133,9 @@ Check (Test-Path $orig) 'original kept'
 Check (-not (Test-Path $inst)) 'old installer moved to the Recycle Bin'
 Check (Test-Path $adobe) 'Adobe cache (not chosen) still there'
 
+# the map tab, in the real window
+Stop-Process -Id $app.Id -Force; Start-Sleep 3
+$env:RECLAIM_SHOW_TAB = 'map'; $app = Start-Process $exe -PassThru; Start-Sleep 12; Shot '4-map'; $env:RECLAIM_SHOW_TAB = ''
 Stop-Process -Id $app.Id -Force -ErrorAction SilentlyContinue
 Get-Process Reclaim -ErrorAction SilentlyContinue | Stop-Process -Force
 Write-Host 'E2E OK'

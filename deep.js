@@ -10,6 +10,7 @@ const fsp = fs.promises;
 const path = require('path');
 const crypto = require('crypto');
 const S = require('./scan');
+const MFT = require('./mft');
 
 const isWin = process.platform === 'win32';
 const MB = 1024 * 1024, DAY = 864e5;
@@ -42,49 +43,125 @@ const USER_FILE = /\.(mkv|mp4|m4v|mov|avi|wmv|webm|ts|m2ts|mpg|mpeg|flv|3gp|mp3|
 const SOFTWARE_DIR = /[\\/](bin|lib|lib64|include|share|libs|dlls|runtimes|toolchains|\.store|packages|vendor|third_party|sdk|sdks|platform-tools|resources|locales)([\\/]|$)/i;
 const ADOBE_CACHE = /^(media cache files|media cache|peak files|.*disk cache.*)$/i;
 
+// shared by the folder walk and the fast MFT scan: what a folder / file means for the lists
+function dirInfo(p, name, ctx) {
+  const onSystemDrive = ctx.sysRoot && S.inside(p, ctx.sysRoot);
+  const userArea = !SYS.test(p + path.sep) && !SOFTWARE_DIR.test(p + path.sep)
+    && (!onSystemDrive || (ctx.home && S.inside(p, ctx.home))) // on C: only your own profile (not other users, not C:\Miniconda ...)
+    && !(ctx.home && S.inside(p, ctx.home) && DOT.test(p.slice(ctx.home.length) + path.sep));
+  if (ADOBE_CACHE.test(name) && /adobe|premiere|after effects|media cache files/i.test(p)) ctx.adobe.push(p);
+  const inst = ctx.installerDirs.some(d => low(p) === low(d));
+  return { userArea, inst };
+}
+const extOf = n => { const i = n.lastIndexOf('.'); return i > 0 && n.length - i <= 12 ? n.slice(i + 1).toLowerCase() : ''; };
+function fileSeen(dir, name, size, mtime, info, ctx) {
+  ctx.files++; ctx.bytes += size;
+  const e = extOf(name), t = ctx.types[e] || (ctx.types[e] = { s: 0, n: 0 });
+  t.s += size; t.n++;
+  if (size >= MB) {
+    const q = path.join(dir, name);
+    if (ctx.list.length < 400000) ctx.list.push({ p: q, s: size, t: mtime });
+    if (info.userArea && USER_FILE.test(name)) ctx.big.push({ p: q, size, mtime });
+    if (info.inst && INSTALLER.test(name)) ctx.installers.push({ p: q, size, mtime });
+  }
+}
+// what the map keeps of a folder: the 20 biggest, anything ≥0.02% of the drive, max 80, the rest as one "…" block
+function prune(kids, keepMin) {
+  kids.sort((a, b) => b.s - a.s);
+  const keep = kids.filter((c, i) => i < 20 || c.s >= keepMin).slice(0, 80);
+  const rest = kids.slice(keep.length);
+  if (rest.length) keep.push({ n: '…', s: rest.reduce((a, c) => a + c.s, 0), o: rest.length });
+  return keep;
+}
+const MAX_DEPTH = 12;
+const KEEP_FILE = 256 * 1024; // files under this are only counted in "…"
+
 async function walkDrive(root, ctx) {
   const run = limiter(48);
-  const keepMin = ctx.totalOf(root) * 0.002; // keep map nodes ≥0.2% of the drive (or the 12 biggest in a folder)
+  const keepMin = ctx.totalOf(root) * 0.0002;
   async function dir(p, depth) {
     let ents;
-    try { ents = await run(() => fsp.readdir(p, { withFileTypes: true })); } catch (_) { return { n: path.basename(p) || p, s: 0, d: 1, x: 1 }; }
+    try { ents = await run(() => fsp.readdir(p, { withFileTypes: true })); } catch (_) { return { n: path.basename(p) || p, s: 0, d: 1, k: 0, x: 1 }; }
     const node = { n: path.basename(p) || p, s: 0, d: 1, k: 0 };
-    const kids = [];
-    const onSystemDrive = ctx.sysRoot && S.inside(p, ctx.sysRoot);
-    const userArea = !SYS.test(p + path.sep) && !SOFTWARE_DIR.test(p + path.sep)
-      && (!onSystemDrive || (ctx.home && S.inside(p, ctx.home))) // on C: only your own profile (not other users, not C:\\Miniconda ...)
-      && !(ctx.home && S.inside(p, ctx.home) && DOT.test(p.slice(ctx.home.length) + path.sep));
-    const isAdobe = ADOBE_CACHE.test(node.n) && /adobe|premiere|after effects|media cache files/i.test(p);
-    if (isAdobe) ctx.adobe.push(p);
+    const kids = []; let small = 0, smallN = 0;
+    const info = dirInfo(p, node.n, ctx);
     await Promise.all(ents.map(async e => {
       const q = path.join(p, e.name);
       if (e.isSymbolicLink()) return;
       if (e.isDirectory()) {
         if (ctx.cancelled()) return;
         const c = await dir(q, depth + 1);
-        node.s += c.s; node.k += (c.k || 0) + 1; kids.push(c);
+        node.s += c.s; node.k += c.k || 0; kids.push(c);
       } else if (e.isFile()) {
         let st; try { st = await run(() => fsp.lstat(q)); } catch (_) { return; }
+        if (st.nlink > 1) { const key = st.dev + ':' + st.ino; const seen = ctx.links || (ctx.links = new Set()); if (seen.has(key)) return; seen.add(key); } // hard links count once
         node.s += st.size; node.k++;
-        ctx.files++; ctx.bytes += st.size;
-        if (st.size >= MB) {
-          kids.push({ n: e.name, s: st.size, f: 1 });
-          if (userArea && USER_FILE.test(e.name)) ctx.big.push({ p: q, size: st.size, mtime: st.mtimeMs });
-        }
-        if (INSTALLER.test(e.name) && ctx.installerDirs.some(d => low(path.dirname(q)) === low(d))) ctx.installers.push({ p: q, size: st.size, mtime: st.mtimeMs });
+        fileSeen(p, e.name, st.size, st.mtimeMs, info, ctx);
+        if (st.size >= KEEP_FILE) kids.push({ n: e.name, s: st.size, f: 1 }); else { small += st.size; smallN++; }
       }
     }));
     ctx.tick(p);
-    kids.sort((a, b) => b.s - a.s);
-    const keep = kids.filter((c, i) => i < 12 || c.s >= keepMin).slice(0, 60);
-    const rest = kids.slice(keep.length);
-    if (rest.length) keep.push({ n: '…', s: rest.reduce((a, c) => a + c.s, 0), o: rest.length });
-    if (depth < 9) node.c = keep; else node.m = 1; // deeper folders are measured live when opened
+    if (smallN) kids.push({ n: '…', s: small, o: smallN, sf: 1 });
+    if (depth < MAX_DEPTH) node.c = prune(kids, keepMin); else node.m = 1; // deeper folders are measured live when opened
     return node;
   }
   const t = await dir(root, 0);
   t.n = root.replace(/[\\/]$/, '');
   return t;
+}
+
+// the same result from the MFT (mft.js): records → folders → the same tree and lists as walkDrive
+function fromMft(m, root, ctx) {
+  const ROOT = 5, N = m.count, ok = new Uint8Array(N);
+  for (let i = 0; i < N; i++) ok[i] = (m.flags[i] & 1) && m.name[i] !== undefined && (i === ROOT || i >= 16) ? 1 : 0;
+  // children lists (counting sort by parent)
+  const start = new Int32Array(N + 1), kidsArr = new Int32Array(N);
+  for (let i = 0; i < N; i++) if (ok[i] && i !== ROOT) { const p = m.parent[i]; if (p >= 0 && p < N && ok[p] && (m.flags[p] & 2)) start[p + 1]++; else ok[i] = 0; }
+  for (let i = 0; i < N; i++) start[i + 1] += start[i];
+  const fill = start.slice(0, N);
+  for (let i = 0; i < N; i++) if (ok[i] && i !== ROOT) kidsArr[fill[m.parent[i]]++] = i;
+  // sizes bottom-up (iterative post-order from the root; unreachable records are skipped)
+  const dsize = new Float64Array(N), dcount = new Float64Array(N), order = [], stack = [ROOT];
+  while (stack.length) { const d = stack.pop(); order.push(d); for (let j = start[d]; j < start[d + 1]; j++) { const c = kidsArr[j]; if (m.flags[c] & 2) stack.push(c); } }
+  for (let k = order.length - 1; k >= 0; k--) {
+    const d = order[k];
+    for (let j = start[d]; j < start[d + 1]; j++) { const c = kidsArr[j]; if (m.flags[c] & 2) { dsize[d] += dsize[c]; dcount[d] += dcount[c]; } else { dsize[d] += m.size[c]; dcount[d]++; } }
+  }
+  const keepMin = ctx.totalOf(root) * 0.0002;
+  const rootPath = root.replace(/[\\/]$/, '');
+  function build(d, p, depth) {
+    const node = { n: d === ROOT ? rootPath : m.name[d], s: dsize[d], d: 1, k: dcount[d] };
+    const info = dirInfo(d === ROOT ? root : p, node.n, ctx);
+    const kids = []; let small = 0, smallN = 0;
+    for (let j = start[d]; j < start[d + 1]; j++) {
+      const c = kidsArr[j];
+      if (m.flags[c] & 2) {
+        const nm = m.name[c];
+        if (d === ROOT && /^\$/.test(nm)) continue; // NTFS internal ($Extend ...)
+        kids.push(depth + 1 < MAX_DEPTH ? build(c, p + '\\' + nm, depth + 1) : { n: nm, s: dsize[c], d: 1, k: dcount[c], m: 1 });
+      } else {
+        fileSeen(d === ROOT ? root : p, m.name[c], m.size[c], m.mtime[c], info, ctx);
+        if (m.size[c] >= KEEP_FILE) kids.push({ n: m.name[c], s: m.size[c], f: 1 }); else { small += m.size[c]; smallN++; }
+      }
+    }
+    if (smallN) kids.push({ n: '…', s: small, o: smallN, sf: 1 });
+    node.c = prune(kids, keepMin);
+    return node;
+  }
+  // deeper than MAX_DEPTH: still count every file for the lists
+  function countDeep(d, p) {
+    const info = dirInfo(p, m.name[d], ctx);
+    for (let j = start[d]; j < start[d + 1]; j++) { const c = kidsArr[j]; if (m.flags[c] & 2) countDeep(c, p + '\\' + m.name[c]); else fileSeen(p, m.name[c], m.size[c], m.mtime[c], info, ctx); }
+  }
+  const origBuild = build;
+  const tree = (function walk() {
+    // build() stops at MAX_DEPTH; walk the rest for the file lists
+    const t = origBuild(ROOT, rootPath, 0);
+    const deepen = (d, p, depth) => { for (let j = start[d]; j < start[d + 1]; j++) { const c = kidsArr[j]; if (!(m.flags[c] & 2)) continue; const q = p + '\\' + m.name[c]; if (depth + 1 >= MAX_DEPTH) countDeep(c, q); else deepen(c, q, depth + 1); } };
+    deepen(ROOT, rootPath, 0);
+    return t;
+  })();
+  return tree;
 }
 
 /* ---------- duplicates: same size → same first 64KB → same content ---------- */
@@ -282,6 +359,7 @@ async function deepScan(options = {}, hooks = {}) {
   const report = o => hooks.progress && hooks.progress(Object.assign({ files: ctx.files, bytes: ctx.bytes, ms: Date.now() - started }, o));
   const totals = {};
   const ctx = {
+    types: {}, list: [],
     home: P.home, sysRoot: process.env.RECLAIM_SYSROOT || (isWin ? path.parse(P.home).root : ''), files: 0, bytes: 0, big: [], installers: [], adobe: [],
     installerDirs: [path.join(P.home, 'Downloads'), path.join(P.home, 'Desktop'), path.join(P.home, 'OneDrive', 'Desktop')],
     totalOf: r => totals[r] || 0,
@@ -294,12 +372,22 @@ async function deepScan(options = {}, hooks = {}) {
   for (const r of list) {
     try { const s = await fsp.statfs(r); totals[r] = s.blocks * s.bsize; map.push({ root: r, total: s.blocks * s.bsize, free: s.bavail * s.bsize, tree: null }); } catch (_) {}
   }
-  for (const d of map) { if (ctx.cancelled()) break; report({ phase: 'walk', at: d.root }); d.tree = await walkDrive(d.root, ctx); }
+  for (const d of map) {
+    if (ctx.cancelled()) break;
+    report({ phase: 'walk', at: d.root });
+    ctx.types = {};
+    // fast: read the NTFS Master File Table (needs admin - the elevated helper sets options.mft); else walk the folders
+    const dev = options.mft ? (options.mftDevice ? options.mftDevice(d.root) : '\\\\.\\' + d.root.slice(0, 2)) : null;
+    let m = null;
+    if (dev) { try { m = MFT.readMft(dev, { progress: (i, of) => report({ phase: 'mft', at: d.root, i, of }) }); } catch (e) { d.mftError = String(e.message || e); } }
+    if (m) { d.tree = fromMft(m, d.root, ctx); d.fast = true; m = null; } else d.tree = await walkDrive(d.root, ctx);
+    d.types = ctx.types;
+  }
   const notProt = f => !prot.some(r => S.inside(f.p, r));
   const items = [];
   report({ phase: 'duplicates', i: 0, of: 1 });
   items.push(...await duplicates(ctx.big.filter(notProt), ctx));
-  const progs = await S.installedPrograms();
+  const progs = options.progs || await S.installedPrograms();
   items.push(...installerItems(ctx.installers.filter(notProt), progs));
   report({ phase: 'caches' });
   items.push(...await adobeItems(ctx.adobe, P));
@@ -309,7 +397,7 @@ async function deepScan(options = {}, hooks = {}) {
   if (models.length) items.push(...await whoUses(models, await toolFiles(P, progs), ctx));
   items.push(...await adminItems());
   for (const it of items) it.targets = it.targets.filter(t => !prot.some(r => S.inside(t, r)));
-  return { at: Date.now(), ms: Date.now() - started, cancelled: ctx.cancelled(), drives: map, items: items.filter(i => i.kind === 'admin' || i.targets.length), files: ctx.files, bytes: ctx.bytes };
+  return { at: Date.now(), ms: Date.now() - started, cancelled: ctx.cancelled(), drives: map, items: items.filter(i => i.kind === 'admin' || i.targets.length), files: ctx.files, bytes: ctx.bytes, list: ctx.list };
 }
 
 // one folder, measured live (for the map below the depth the deep scan kept)
@@ -342,4 +430,4 @@ function rebootDeleteScript(listFile) {
   ].join('\r\n');
 }
 
-module.exports = { deepScan, folderNode, adminScript, rebootDeleteScript, cleanName, drives };
+module.exports = { deepScan, fromMft, walkDrive, folderNode, adminScript, rebootDeleteScript, cleanName, drives };
