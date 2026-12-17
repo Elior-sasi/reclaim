@@ -42,7 +42,7 @@ jobs:
           $env:TOL = '0.01'
           node test/mft-test.js '\\.\C:' 'C:\' 'Program Files\Git'
           if ($LASTEXITCODE) { throw "mft test failed" }
-          node test/mft-test.js '\\.\C:' 'C:\' 'Windows\System32\drivers'
+          node test/mft-test.js '\\.\C:' 'C:\' 'hostedtoolcache\windows\Python'
           if ($LASTEXITCODE) { throw "mft test failed" }
       - name: Test - reading Microsoft Defender status and threat history
         shell: pwsh
