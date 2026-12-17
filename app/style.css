@@ -126,7 +126,7 @@ select option { background: var(--bg2); }
 .wiz { display: flex; gap: 12px; height: 34vh; min-height: 220px; }
 .wtree { flex: 1; min-width: 0; background: var(--card); border: 1px solid var(--line); border-radius: 14px; overflow: auto; }
 .tgrid:focus-visible { outline-offset: -3px; }
-.tr { display: grid; grid-template-columns: minmax(0, 1fr) 96px 170px 90px; gap: 10px; align-items: center; padding: 3px 12px; font-size: 15px; min-height: 32px; cursor: default; }
+.tr { display: grid; grid-template-columns: minmax(150px, 1fr) 84px minmax(90px, 160px) 80px; gap: 10px; align-items: center; padding: 3px 12px; font-size: 15px; min-height: 32px; cursor: default; }
 .tr.th { position: sticky; top: 0; background: #15172b; color: var(--muted); font-size: 13px; min-height: 30px; z-index: 1; border-bottom: 1px solid var(--line); }
 .tr:not(.th):hover { background: rgba(255,255,255,.04); }
 .tr.sel { background: rgba(255,154,60,.18); box-shadow: inset -3px 0 0 var(--accent); }
@@ -140,7 +140,7 @@ select option { background: var(--bg2); }
 .pbar2 { flex: 1; height: 9px; background: #2b2f4a; border-radius: 5px; overflow: hidden; }
 .pbar2 span { display: block; height: 100%; background: linear-gradient(90deg, #ffb347, var(--accent2)); }
 .tr .cnt { color: var(--sub); font-size: 14px; }
-.wtypes { width: 250px; background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 10px; overflow: auto; }
+.wtypes { width: 230px; flex: none; background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 10px; overflow: auto; }
 .wtypes h3 { margin: 2px 6px 8px; font-size: 15px; }
 .trow { all: unset; box-sizing: border-box; width: 100%; display: flex; align-items: center; gap: 8px; padding: 6px; border-radius: 8px; cursor: pointer; font-size: 15px; min-height: 34px; }
 .trow:hover { background: var(--card-hi); }
@@ -162,3 +162,7 @@ select option { background: var(--bg2); }
 .cmenu button { all: unset; box-sizing: border-box; width: 100%; display: flex; gap: 10px; align-items: center; padding: 9px 12px; border-radius: 8px; font-size: 15px; cursor: pointer; min-height: 40px; }
 .cmenu button:hover, .cmenu button:focus { background: rgba(255,154,60,.16); outline: none; }
 .cmenu button.danger { color: #ffb3a6; }
+@media (max-width: 1150px) {
+  .wtypes { width: 175px; } .tr { grid-template-columns: minmax(130px, 1fr) 76px 70px; } .tr .cnt, .tr.th span:nth-child(4) { display: none; } .tr .pc .pbar2 { display: none; }
+  nav.side { width: 190px; } main { padding: 22px 20px 30px; }
+}

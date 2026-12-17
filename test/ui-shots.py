@@ -59,6 +59,7 @@ with sync_playwright() as p:
             pg.goto('file:///home/claude/reclaim/app/index.html?deep'); pg.wait_for_timeout(700)
             pg.screenshot(path=f'{out}/d-deep.png', full_page=True)
             pg.click('nav button[data-tab=map]'); pg.wait_for_timeout(700); pg.screenshot(path=f'{out}/d-map.png')
+            pg.set_viewport_size({'width': 960, 'height': 650}); pg.wait_for_timeout(500); pg.screenshot(path=f'{out}/d-map-small.png'); pg.set_viewport_size({'width': 1400, 'height': 900}); pg.wait_for_timeout(500)
             pg.mouse.click(700, 560); pg.wait_for_timeout(400); pg.screenshot(path=f'{out}/d-map-sel.png')
             pg.mouse.click(700, 560, button='right'); pg.wait_for_timeout(300); pg.screenshot(path=f'{out}/d-map-menu.png')
             pg.keyboard.press('Escape'); pg.click('text=הקבצים הכי גדולים'); pg.wait_for_timeout(500); pg.screenshot(path=f'{out}/d-files.png')

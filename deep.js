@@ -74,6 +74,7 @@ function prune(kids, keepMin) {
   return keep;
 }
 const MAX_DEPTH = 12;
+const mainExt = o => { let b = '', v = -1; for (const k in o) if (o[k] > v) { v = o[k]; b = k; } return b; }; // the type most of the small files are
 const KEEP_FILE = 256 * 1024; // files under this are only counted in "…"
 
 async function walkDrive(root, ctx) {
@@ -83,7 +84,7 @@ async function walkDrive(root, ctx) {
     let ents;
     try { ents = await run(() => fsp.readdir(p, { withFileTypes: true })); } catch (_) { return { n: path.basename(p) || p, s: 0, d: 1, k: 0, x: 1 }; }
     const node = { n: path.basename(p) || p, s: 0, d: 1, k: 0 };
-    const kids = []; let small = 0, smallN = 0;
+    const kids = []; let small = 0, smallN = 0; const smallExt = {};
     const info = dirInfo(p, node.n, ctx);
     await Promise.all(ents.map(async e => {
       const q = path.join(p, e.name);
@@ -97,11 +98,11 @@ async function walkDrive(root, ctx) {
         if (st.nlink > 1) { const key = st.dev + ':' + st.ino; const seen = ctx.links || (ctx.links = new Set()); if (seen.has(key)) return; seen.add(key); } // hard links count once
         node.s += st.size; node.k++;
         fileSeen(p, e.name, st.size, st.mtimeMs, info, ctx);
-        if (st.size >= KEEP_FILE) kids.push({ n: e.name, s: st.size, f: 1 }); else { small += st.size; smallN++; }
+        if (st.size >= KEEP_FILE) kids.push({ n: e.name, s: st.size, f: 1 }); else { small += st.size; smallN++; const x = extOf(e.name); smallExt[x] = (smallExt[x] || 0) + st.size; }
       }
     }));
     ctx.tick(p);
-    if (smallN) kids.push({ n: '…', s: small, o: smallN, sf: 1 });
+    if (smallN) kids.push({ n: '…', s: small, o: smallN, sf: 1, e: mainExt(smallExt) });
     if (depth < MAX_DEPTH) node.c = prune(kids, keepMin); else node.m = 1; // deeper folders are measured live when opened
     return node;
   }
@@ -132,7 +133,7 @@ function fromMft(m, root, ctx) {
   function build(d, p, depth) {
     const node = { n: d === ROOT ? rootPath : m.name[d], s: dsize[d], d: 1, k: dcount[d] };
     const info = dirInfo(d === ROOT ? root : p, node.n, ctx);
-    const kids = []; let small = 0, smallN = 0;
+    const kids = []; let small = 0, smallN = 0; const smallExt = {};
     for (let j = start[d]; j < start[d + 1]; j++) {
       const c = kidsArr[j];
       if (m.flags[c] & 2) {
@@ -141,10 +142,10 @@ function fromMft(m, root, ctx) {
         kids.push(depth + 1 < MAX_DEPTH ? build(c, p + '\\' + nm, depth + 1) : { n: nm, s: dsize[c], d: 1, k: dcount[c], m: 1 });
       } else {
         fileSeen(d === ROOT ? root : p, m.name[c], m.size[c], m.mtime[c], info, ctx);
-        if (m.size[c] >= KEEP_FILE) kids.push({ n: m.name[c], s: m.size[c], f: 1 }); else { small += m.size[c]; smallN++; }
+        if (m.size[c] >= KEEP_FILE) kids.push({ n: m.name[c], s: m.size[c], f: 1 }); else { small += m.size[c]; smallN++; const x = extOf(m.name[c]); smallExt[x] = (smallExt[x] || 0) + m.size[c]; }
       }
     }
-    if (smallN) kids.push({ n: '…', s: small, o: smallN, sf: 1 });
+    if (smallN) kids.push({ n: '…', s: small, o: smallN, sf: 1, e: mainExt(smallExt) });
     node.c = prune(kids, keepMin);
     return node;
   }

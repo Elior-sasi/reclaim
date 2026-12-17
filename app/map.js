@@ -184,8 +184,8 @@ function drawMap() {
         if (head) { g.fillStyle = '#1c1f33'; g.fillRect(r.x, r.y, r.w, head); g.fillStyle = '#e6e8fa'; g.font = '600 11px Heebo, Segoe UI, sans-serif'; g.textBaseline = 'middle'; g.save(); g.beginPath(); g.rect(r.x + 2, r.y, r.w - 4, head); g.clip(); g.direction = 'ltr'; g.fillText(`${c.n}  ${fmt(c.s)}`, r.x + 4, r.y + head / 2 + 1); g.restore(); }
         draw(c, ch, r.x + 1.5, r.y + 1.5 + head, r.w - 3, r.h - 3 - head, depth + 1);
       } else {
-        const t = c.o ? null : c.d ? null : typeOf(c.n);
-        let color = c.o ? '#4a5068' : c.d ? '#5b6385' : t.c;
+        const t = c.o ? (c.sf && c.e ? typeOf('x.' + c.e) : null) : c.d ? null : typeOf(c.n); // a lump of small files takes their main type
+        let color = t ? (c.o ? shade(t.c, -0.25) : t.c) : c.o ? '#4a5068' : '#5b6385';
         if (t ? dim(t.k) : M.hl) color = '#262a3d';
         leaf(r, color);
       }
