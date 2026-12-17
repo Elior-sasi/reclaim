@@ -5,7 +5,8 @@ const path = require('path');
 const os = require('os');
 const assert = require('assert');
 
-const root = fs.mkdtempSync(path.join(os.tmpdir(), 'reclaim-deep-'));
+// not under AppData: on Windows os.tmpdir() is inside AppData, which the duplicate search skips on purpose
+const root = fs.mkdtempSync(path.join(process.env.RUNNER_TEMP || os.tmpdir(), 'reclaim-deep-'));
 const home = path.join(root, 'Users', 'ASUS'), local = path.join(home, 'AppData', 'Local'), roaming = path.join(home, 'AppData', 'Roaming');
 const win = path.join(root, 'Windows');
 const MB = 1024 * 1024, old = Date.now() - 120 * 864e5;
