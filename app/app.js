@@ -43,7 +43,7 @@ const sumOf = list => list.reduce((a, i) => a + i.size, 0);
 
 function render() {
   document.querySelectorAll('nav.side button').forEach(b => b.dataset.tab === tab ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'));
-  const v = { clean: view === 'list' ? viewList : viewCards, map: viewMap, sched: viewSched, phone: viewPhone, settings: viewSettings }[tab];
+  const v = { clean: view === 'list' ? viewList : viewCards, map: viewMap, protect: viewProtect, sched: viewSched, phone: viewPhone, settings: viewSettings }[tab];
   main.replaceChildren(...v().filter(x => x != null && x !== false));
   if (tab === 'map') requestAnimationFrame(drawMap);
 }
@@ -247,6 +247,56 @@ function drawMap() {
 }
 window.addEventListener('resize', () => { if (tab === 'map') drawMap(); });
 
+/* ---------- protection (Microsoft Defender) ---------- */
+let DEF = null, defBusy = null;
+const SEV = { 1: 'נמוכה', 2: 'בינונית', 4: 'גבוהה', 5: 'חמורה' };
+const ago = t => { if (!t) return 'אף פעם'; const h = (Date.now() - new Date(t)) / 3600e3; return h < 1 ? 'לפני פחות משעה' : h < 48 ? `לפני ${Math.round(h)} שעות` : `לפני ${Math.round(h / 24)} ימים`; };
+function viewProtect() {
+  if (!DEF) { window.rc.defStatus().then(d => { DEF = d; defBusy = d.busy; if (tab === 'protect') render(); }); return [h('h1', null, 'הגנה'), h('p', { class: 'sub' }, 'בודק את Microsoft Defender...')]; }
+  const s = DEF.status || {}, th = DEF.threats || [], active = th.filter(t => t.active);
+  const others = (s.products || []).filter(n => !/defender/i.test(n));
+  const off = !s.ok || !s.on || !s.rt;
+  const old = s.ok && (s.sigAge || 0) >= 3;
+  const state = active.length ? 'bad' : off ? 'bad' : old ? 'warn' : 'good';
+  const title = active.length ? `נמצאו ${active.length} איומים פעילים` : !s.ok ? (others.length ? `ההגנה בידי ${others.join(', ')}` : 'Microsoft Defender לא זמין') : off ? 'ההגנה בזמן אמת כבויה' : old ? 'מאגר הווירוסים לא עודכן כמה ימים' : 'המחשב מוגן';
+  const ringColor = state === 'good' ? '#3ccf8e' : state === 'warn' ? '#ffb347' : '#ff6a3d';
+  const runBtn = (what, label, ic, pri) => h('button', { class: 'btn' + (pri ? ' pri big' : ''), 'aria-disabled': defBusy ? 'true' : null, onclick: async () => {
+    if (defBusy) return; defBusy = what; render();
+    const r = await window.rc.defRun(what); defBusy = null;
+    toast(what === 'update' ? (r.ok ? 'מאגר הווירוסים עודכן' : 'העדכון נכשל') : r.res === 'ok' ? 'הסריקה הסתיימה - לא נמצאו איומים' : r.res === 'code2' ? 'הסריקה מצאה משהו - ראה למטה' : r.res === 'declined' ? 'לא אושרה הרשאת מנהל' : 'הסריקה נכשלה', 10000);
+    DEF = null; render(); } }, icon(defBusy === what ? 'ti-loader-2 spin' : ic), defBusy === what ? (what === 'update' ? 'מעדכן...' : 'סורק...') : label);
+  const out = [h('section', { class: 'hero', 'aria-label': 'מצב ההגנה' },
+    h('div', { class: 'gauge', style: `background:conic-gradient(${ringColor} 0 100%);box-shadow:0 0 60px ${ringColor}55`, role: 'img', 'aria-label': title },
+      h('div', null, h('i', { class: 'ti ' + (state === 'good' ? 'ti-shield-check' : 'ti-shield-exclamation'), 'aria-hidden': 'true', style: `font-size:78px;color:${ringColor}` }))),
+    h('div', { style: 'flex:1;min-width:320px' },
+      h('h1', null, title),
+      h('div', { class: 'pill' + (state === 'good' ? '' : ' hot') }, s.ok ? `מאגר הווירוסים עודכן ${ago(s.sigUpdated)}` : 'Reclaim עובד רק עם Microsoft Defender'),
+      h('p', { class: 'lead' }, s.ok ? `סריקה מהירה אחרונה: ${ago(s.quickEnd)}. סריקה מלאה אחרונה: ${ago(s.fullEnd)}. Reclaim משתמש ב-Microsoft Defender, האנטי וירוס של Windows - אין לו מנוע וירוסים משלו.` : others.length ? `במחשב פועל ${others.join(', ')}, ולכן Microsoft Defender כבוי. את הסריקות עושים דרכו.` : 'אפשר לבדוק את זה באבטחת Windows.'),
+      s.ok ? h('div', { class: 'row' }, runBtn('quick', 'סריקה מהירה', 'ti-bolt', true), runBtn('full', 'סריקה מלאה', 'ti-radar-2'), runBtn('update', 'עדכן מאגר וירוסים', 'ti-refresh')) : null))];
+  if (defBusy && defBusy !== 'update') out.push(h('section', { class: 'prog', role: 'status' }, h('div', { class: 'row' }, icon('ti-loader-2 spin'), h('b', null, defBusy === 'full' ? 'סריקה מלאה רצה - זה יכול לקחת שעה ויותר' : 'סריקה מהירה רצה - כמה דקות')),
+    h('div', { class: 'pbar ind' }, h('span')), h('p', { class: 'sub' }, 'אפשר להמשיך לעבוד. תקבל התראה כשהיא תסתיים.')));
+  if (s.ok) out.push(h('div', { class: 'tiles' },
+    tileP('ti-shield-bolt', 'הגנה בזמן אמת', s.rt ? 'פועלת' : 'כבויה', s.rt),
+    tileP('ti-database', 'מאגר וירוסים', s.sigAge != null ? (s.sigAge === 0 ? 'עדכני' : `בן ${s.sigAge} ימים`) : '—', (s.sigAge || 0) < 3, s.sigVersion),
+    tileP('ti-lock', 'הגנה מפני שינויים', s.tamper ? 'פועלת' : 'כבויה', s.tamper),
+    tileP('ti-bug', 'איומים פעילים', String(active.length), !active.length)));
+  out.push(h('h2', null, 'איומים שנמצאו'));
+  out.push(th.length ? h('div', { class: 'list' }, ...th.map(t => h('div', { class: 'it' },
+    h('div', { style: 'flex:1;min-width:0' }, h('div', null, h('bdi', null, t.name || 'איום')),
+      h('div', { class: 'note' }, `חומרה: ${SEV[t.sev] || 'לא ידועה'} · נמצא ${ago(t.at)}`), ...(t.files || []).slice(0, 2).map(f => h('div', { class: 'p' }, String(f).replace(/^file:_/, '')))),
+    h('span', { class: t.active ? 'tag warn' : 'tag' }, t.active ? 'פעיל - לטפל' : 'טופל')))) : h('p', { class: 'sub' }, 'Microsoft Defender לא מצא איומים במחשב הזה.'));
+  out.push(h('h2', null, 'סריקה לפני הפעלת Windows'));
+  out.push(h('p', { class: 'sub' }, 'הסריקה הלא מקוונת של Microsoft Defender מפעילה את המחשב מחדש וסורקת לפני ש-Windows עולה. היא תופסת וירוסים שמסתתרים כש-Windows פועל. לוקחת כ-15 דקות.'));
+  out.push(h('div', { class: 'row' },
+    s.ok ? h('button', { class: 'btn', onclick: async () => { const r = await window.rc.defOffline(); if (r.res === 'declined') toast('לא אושרה הרשאת מנהל'); else if (r.res !== 'cancelled' && !r.ok) toast('ההפעלה נכשלה'); } }, icon('ti-power'), 'הפעל מחדש וסרוק') : null,
+    h('button', { class: 'btn', onclick: () => window.rc.defOpen() }, icon('ti-external-link'), 'פתח את אבטחת Windows')));
+  return out;
+}
+function tileP(ic, t, value, good, sub) {
+  return h('section', { class: 'tile', 'aria-label': `${t}: ${value}` }, h('span', { class: 'ic' }, icon(ic)), h('div', { class: 't' }, t), h('div', { class: 'n', style: 'font-size:24px' }, value),
+    sub ? h('div', { class: 'd' }, h('bdi', null, sub)) : null, h('span', { class: good ? 'tag' : 'tag warn' }, good ? '✓ תקין' : 'לבדוק'));
+}
+
 /* ---------- schedule + alerts ---------- */
 function viewSched() {
   const st = S.settings;
@@ -322,7 +372,8 @@ function viewSettings() {
 }
 
 /* ---------- wiring ---------- */
-document.querySelectorAll('nav.side button').forEach(b => b.addEventListener('click', () => { tab = b.dataset.tab; if (tab === 'clean') view = 'cards'; render(); main.focus(); }));
+document.querySelectorAll('nav.side button').forEach(b => b.addEventListener('click', () => { tab = b.dataset.tab; if (tab === 'clean') view = 'cards'; if (tab === 'protect' && !defBusy) DEF = null; render(); main.focus(); }));
+window.rc.onDefBusy(v => { defBusy = v; if (!v) DEF = null; if (tab === 'protect') render(); });
 async function refresh() { S = Object.assign(S, await window.rc.state()); render(); }
 window.rc.onScanBusy(v => { S.scanning = v; if (tab === 'clean' && view === 'cards') render(); });
 window.rc.onScanDone(l => { S.last = l; S.disk = l.disk; if (!(tab === 'clean' && view === 'list')) render(); });

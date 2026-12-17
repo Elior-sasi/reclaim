@@ -6,6 +6,7 @@ const fs = require('fs');
 const https = require('https');
 const S = require('./scan');
 const D = require('./deep');
+const DF = require('./defender');
 const { execFile } = require('child_process');
 const os = require('os');
 
@@ -171,7 +172,7 @@ function runAdmin(actions, script) {
   const cmd = `try { $p = Start-Process powershell.exe -Verb RunAs -Wait -PassThru -WindowStyle Hidden -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','"${file}"'; exit $p.ExitCode } catch { exit 1223 }`;
   return new Promise(res => execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', cmd], { windowsHide: true, timeout: 30 * 60e3 }, e => {
     try { fs.unlinkSync(file); } catch (_) {}
-    res(!e ? 'ok' : e.code === 1223 ? 'declined' : 'failed');
+    res(!e ? 'ok' : e.code === 1223 ? 'declined' : e.code === 2 ? 'code2' : 'failed');
   }));
 }
 
@@ -208,6 +209,35 @@ ipcMain.handle('scan', () => runScan('manual'));
 ipcMain.handle('deep:start', () => { runDeep(); return true; });
 ipcMain.handle('deep:cancel', () => { deepStop = true; return true; });
 ipcMain.handle('map:get', () => deep ? deep.drives : null);
+/* ---------- protection: Microsoft Defender (defender.js) ---------- */
+let defBusy = null;
+ipcMain.handle('def:status', async () => ({ status: await DF.status(), threats: await DF.threats(), busy: defBusy }));
+ipcMain.handle('def:run', async (_e, what) => {
+  if (!DF.ARGS[what] || defBusy) return { ok: false };
+  defBusy = what; send('def:busy', what);
+  try {
+    let code = await DF.run(DF.ARGS[what], what === 'full' ? 6 * 3600e3 : 3600e3);
+    let res = code === 0 ? 'ok' : code === 2 ? 'code2' : null;
+    if (res === null) res = await runAdmin(null, DF.adminCmd(what)); // the docs ask for an elevated run - one admin prompt
+    const threats = await DF.threats();
+    const active = threats.filter(t => t.active);
+    if (what !== 'update') {
+      const t = res === 'ok' ? 'הסריקה הסתיימה - לא נמצאו איומים' : res === 'code2' ? 'הסריקה מצאה משהו שצריך לטפל בו' : res === 'declined' ? 'הסריקה לא רצה - לא אושרה הרשאת מנהל' : 'הסריקה נכשלה';
+      notify(t, active.length ? `${active.length} איומים פעילים. פתח את Reclaim ← הגנה.` : 'Microsoft Defender'); if (res !== 'declined') push('Reclaim · ' + t, active.length ? `${active.length} איומים פעילים` : 'Microsoft Defender', [res === 'ok' ? 'shield' : 'warning']);
+    }
+    return { ok: res === 'ok', res, threats };
+  } finally { defBusy = null; send('def:busy', null); }
+});
+ipcMain.handle('def:offline', async () => {
+  const r = await dialog.showMessageBox(win, { type: 'warning', title: 'סריקה לפני הפעלת Windows', buttons: ['הפעל מחדש וסרוק', 'ביטול'], defaultId: 1, cancelId: 1,
+    message: 'המחשב יופעל מחדש בעוד דקה ו-Microsoft Defender יסרוק אותו לפני ש-Windows עולה.',
+    detail: 'הסריקה לוקחת בערך 15 דקות. כל התוכנות ייסגרו - שמור קודם את מה שפתוח. Windows יבקש אישור מנהל.' });
+  if (r.response !== 0) return { ok: false, res: 'cancelled' };
+  const res = await runAdmin(null, DF.offlineCmd());
+  return { ok: res === 'ok', res };
+});
+ipcMain.handle('def:open', () => shell.openExternal('windowsdefender://threat'));
+
 ipcMain.handle('locked:get', () => locked.filter(t => fs.existsSync(t)));
 ipcMain.handle('locked:reboot', async () => {
   const list = locked.filter(t => fs.existsSync(t));

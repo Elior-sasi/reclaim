@@ -36,6 +36,10 @@ async function drives() {
 const SYS = /[\\/](windows|program files|program files \(x86\)|programdata|\$recycle\.bin|system volume information|recovery|\$windows\.~bt|\$windows\.~ws|appdata|node_modules|\.git|\.venv|venv|__pycache__|site-packages)([\\/]|$)/i;
 const DOT = /[\\/]\.[^\\/]+([\\/]|$)/; // dot-folders (.cache, .ollama ...) hold tools' data, not user files
 const INSTALLER = /\.(exe|msi|msix|msixbundle|appx|appxbundle)$/i;
+// duplicates are looked for only in things a person keeps (17.12: a real scan found copies inside Miniconda / MinGW -
+// identical program parts that must not be touched), never in program files (.dll .exe .lib ...)
+const USER_FILE = /\.(mkv|mp4|m4v|mov|avi|wmv|webm|ts|m2ts|mpg|mpeg|flv|3gp|mp3|wav|flac|aac|m4a|ogg|opus|wma|aiff?|jpe?g|png|gif|bmp|tiff?|webp|heic|heif|raw|cr2|cr3|nef|arw|dng|psd|psb|ai|indd|aep|prproj|pdf|docx?|xlsx?|pptx?|odt|ods|odp|rtf|txt|srt|ass|ssa|vtt|epub|cbz|cbr|zip|rar|7z|tar|gz|iso|img)$/i;
+const SOFTWARE_DIR = /[\\/](bin|lib|lib64|include|share|libs|dlls|runtimes|toolchains|\.store|packages|vendor|third_party|sdk|sdks|platform-tools|resources|locales)([\\/]|$)/i;
 const ADOBE_CACHE = /^(media cache files|media cache|peak files|.*disk cache.*)$/i;
 
 async function walkDrive(root, ctx) {
@@ -46,7 +50,10 @@ async function walkDrive(root, ctx) {
     try { ents = await run(() => fsp.readdir(p, { withFileTypes: true })); } catch (_) { return { n: path.basename(p) || p, s: 0, d: 1, x: 1 }; }
     const node = { n: path.basename(p) || p, s: 0, d: 1, k: 0 };
     const kids = [];
-    const userArea = !SYS.test(p + path.sep) && !(ctx.home && S.inside(p, ctx.home) && DOT.test(p.slice(ctx.home.length) + path.sep));
+    const onSystemDrive = ctx.sysRoot && S.inside(p, ctx.sysRoot);
+    const userArea = !SYS.test(p + path.sep) && !SOFTWARE_DIR.test(p + path.sep)
+      && (!onSystemDrive || (ctx.home && S.inside(p, ctx.home))) // on C: only your own profile (not other users, not C:\\Miniconda ...)
+      && !(ctx.home && S.inside(p, ctx.home) && DOT.test(p.slice(ctx.home.length) + path.sep));
     const isAdobe = ADOBE_CACHE.test(node.n) && /adobe|premiere|after effects|media cache files/i.test(p);
     if (isAdobe) ctx.adobe.push(p);
     await Promise.all(ents.map(async e => {
@@ -62,7 +69,7 @@ async function walkDrive(root, ctx) {
         ctx.files++; ctx.bytes += st.size;
         if (st.size >= MB) {
           kids.push({ n: e.name, s: st.size, f: 1 });
-          if (userArea) ctx.big.push({ p: q, size: st.size, mtime: st.mtimeMs });
+          if (userArea && USER_FILE.test(e.name)) ctx.big.push({ p: q, size: st.size, mtime: st.mtimeMs });
         }
         if (INSTALLER.test(e.name) && ctx.installerDirs.some(d => low(path.dirname(q)) === low(d))) ctx.installers.push({ p: q, size: st.size, mtime: st.mtimeMs });
       }
@@ -275,7 +282,7 @@ async function deepScan(options = {}, hooks = {}) {
   const report = o => hooks.progress && hooks.progress(Object.assign({ files: ctx.files, bytes: ctx.bytes, ms: Date.now() - started }, o));
   const totals = {};
   const ctx = {
-    home: P.home, files: 0, bytes: 0, big: [], installers: [], adobe: [],
+    home: P.home, sysRoot: process.env.RECLAIM_SYSROOT || (isWin ? path.parse(P.home).root : ''), files: 0, bytes: 0, big: [], installers: [], adobe: [],
     installerDirs: [path.join(P.home, 'Downloads'), path.join(P.home, 'Desktop'), path.join(P.home, 'OneDrive', 'Desktop')],
     totalOf: r => totals[r] || 0,
     cancelled: () => cancelled || (hooks.cancelled && hooks.cancelled()),

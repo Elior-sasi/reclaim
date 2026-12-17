@@ -34,14 +34,15 @@ deep_items = [
   dict(id='thumbs', cat='thumbs', title='מטמון תמונות ממוזערות', note='', size=310*MB, count=8, safe=True, checked=True, targets=['x'], shown=['x'], kind='paths'),
   dict(id='admin:wu', cat='winupd', kind='admin', action='wu', title='קבצי עדכון של Windows שכבר הותקנו', note='דורש אישור מנהל · מחיקה סופית', size=int(3.2*GB), count=40, safe=False, checked=False, targets=[], shown=['C:\\Windows\\SoftwareDistribution\\Download']),
 ]
+DEFSTATE = dict(busy=None, status=dict(ok=True, on=True, rt=True, svc=True, tamper=True, sigVersion='1.443.512.0', sigAge=0, sigUpdated='2026-12-17T06:10:00Z', quickEnd='2026-12-16T18:00:00Z', fullEnd='2026-11-30T10:00:00Z', products=['Windows Defender']), threats=[dict(id='1', name='Trojan:Win32/Wacatac.B!ml', sev=5, active=False, fixed=True, at='2026-11-02T12:00:00Z', files=['file:_C:\\Users\\ASUS\\Downloads\\crack.exe'])])
 DEEPSTATE = dict(at=now0-600000, items=deep_items, drives=[{k: v for k, v in d.items() if k != 'tree'} for d in drives])
 now = int(time.time()*1000)
 state = dict(settings=dict(protected=[r'C:\Users\ASUS\AI-Projects'], weekly=True, weeklyDay=0, weeklyHour=10, lowOn=True, lowGB=20, ntfy='reclaim-3fa9c1d2e4b5', login=True, remote=True),
   last=dict(at=now-3600e3, items=items), history=[dict(at=now-86400e3, moved=int(9.4*GB), failed=3, emptied=False, freed=0)], disk=dict(root='C:\\', free=86*GB, total=476*GB),
   scanning=False, cleaning=False, next=now+4*86400e3, version='1.4.0', deep=None, deepRunning=False, remote=dict(on=True, url='http://192.168.1.20:18095/#t=abc', tailscale='http://100.88.1.5:18095/#t=abc', qr='', err=''))
-mock = "const ST=" + json.dumps(state) + ";const DRIVES=" + json.dumps(drives) + ";const DEEP=" + json.dumps(DEEPSTATE) + """;
+mock = "const ST=" + json.dumps(state) + ";const DRIVES=" + json.dumps(drives) + ";const DEEP=" + json.dumps(DEEPSTATE) + ";const DEF=" + json.dumps(DEFSTATE) + """;
 window.rc={state:async()=>ST,scan:async()=>ST.last,clean:async()=>({ok:true,moved:9e9,failed:2}),settings:async p=>({settings:Object.assign(ST.settings,p),next:ST.next,remote:ST.remote}),
-pickFolder:async()=>null,reveal:()=>{},testPush:async()=>true,newTopic:async()=>'x',installUpdate:()=>{},onScanDone(){},onScanBusy(){},onScanError(){},onCleanBusy(){},onCleanProgress(){},onDisk(){},onUpdate(){},onDeepBusy(){},onDeepProgress(){},onDeepDone(){},deepStart(){},deepCancel(){},mapGet:async()=>DRIVES,mapDir:async()=>null,open(){}};
+pickFolder:async()=>null,reveal:()=>{},testPush:async()=>true,newTopic:async()=>'x',installUpdate:()=>{},onScanDone(){},onScanBusy(){},onScanError(){},onCleanBusy(){},onCleanProgress(){},onDisk(){},onUpdate(){},onDeepBusy(){},onDeepProgress(){},onDeepDone(){},deepStart(){},deepCancel(){},mapGet:async()=>DRIVES,defStatus:async()=>DEF,defRun:async()=>({ok:true,res:'ok'}),defOffline:async()=>({ok:false}),defOpen(){},onDefBusy(){},mapDir:async()=>null,open(){}};
 if(location.search==='?deep')ST.deep=DEEP; if(location.search==='?run'){ST.deepRunning=true}"""
 out = sys.argv[1]
 with sync_playwright() as p:
@@ -59,6 +60,7 @@ with sync_playwright() as p:
             pg.screenshot(path=f'{out}/d-deep.png', full_page=True)
             pg.click('nav button[data-tab=map]'); pg.wait_for_timeout(700); pg.screenshot(path=f'{out}/d-map.png')
             pg.click('#tm button >> nth=0'); pg.wait_for_timeout(500); pg.screenshot(path=f'{out}/d-map2.png')
+            pg.click('nav button[data-tab=protect]'); pg.wait_for_timeout(700); pg.screenshot(path=f'{out}/d-protect.png', full_page=True)
             pg.click('nav button[data-tab=clean]'); pg.wait_for_timeout(300)
             pg.click('text=כל מה שנמצא'); pg.wait_for_timeout(300); pg.screenshot(path=f'{out}/d-list.png', full_page=True)
             for t in ['sched', 'phone', 'settings']:

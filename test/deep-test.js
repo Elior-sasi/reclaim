@@ -22,7 +22,13 @@ mk(path.join(home, 'Videos', 'episode.mkv'), film, old);           // the origin
 mk(path.join(home, 'Downloads', 'episode (1).mkv'), film);         // the copy
 mk(path.join(home, 'Desktop', 'episode-copy.mkv'), film);          // another copy
 mk(path.join(home, 'Videos', 'other.mkv'), rnd(3 * MB));           // same size, different content - not a duplicate
-mk(path.join(local, 'Foo', 'dup.bin'), film);                       // in AppData - never counted as a user duplicate
+mk(path.join(local, 'Foo', 'dup.mkv'), film);                       // in AppData - never counted as a user duplicate
+const lib = rnd(2 * MB);
+mk(path.join(root, 'Miniconda', 'Library', 'lib', 'grpc.lib'), lib);     // program parts outside the profile (17.12 real-run case)
+mk(path.join(root, 'Miniconda', 'Library', 'bin', 'grpc.lib'), lib);
+mk(path.join(home, 'Tools', 'bin', 'gcc.exe'), lib);                     // program file types are never duplicates
+mk(path.join(home, 'Tools2', 'gcc.exe'), lib);
+const other = path.join(root, 'Users', 'Default', 'x.mkv'); mk(other, film); // another user's profile on C:
 mk(path.join(home, 'Protected', 'episode.mkv'), film);              // protected folder
 mk(path.join(home, 'Downloads', 'Recut-Setup-1.2.0.exe'), 2 * MB, old);   // Recut is installed → safe
 mk(path.join(home, 'Downloads', 'OldTool_setup_x64.exe'), 2 * MB, old);   // not installed, old → check first
@@ -36,7 +42,7 @@ mk(path.join(local, 'Microsoft', 'Windows', 'Explorer', 'thumbcache_256.db'), 2 
 mk(path.join(win, 'SoftwareDistribution', 'Download', 'kb.cab'), 20 * MB, old);
 
 Object.assign(process.env, {
-  RECLAIM_HOME: home, RECLAIM_LOCALAPPDATA: local, RECLAIM_APPDATA: roaming, RECLAIM_DRIVES: root, RECLAIM_WINDIR: win,
+  RECLAIM_HOME: home, RECLAIM_LOCALAPPDATA: local, RECLAIM_APPDATA: roaming, RECLAIM_DRIVES: root, RECLAIM_WINDIR: win, RECLAIM_SYSROOT: root,
   RECLAIM_INSTALLED: JSON.stringify([{ name: 'Recut', publisher: '', loc: '', exe: '' }, { name: 'Resub', publisher: '', loc: path.join(local, 'Programs', 'resub'), exe: '' }]),
 });
 const { deepScan, adminScript } = require('../deep');
@@ -51,7 +57,8 @@ const { deepScan, adminScript } = require('../deep');
   assert.strictEqual(dup[0].keep, path.join(home, 'Videos', 'episode.mkv'), 'the original in Videos stays');
   assert.deepStrictEqual(dup[0].targets.map(t => path.basename(t)).sort(), ['episode (1).mkv', 'episode-copy.mkv'], 'the two copies are offered');
   assert(!dup[0].checked && !dup[0].safe, 'duplicates are never ticked by themselves');
-  assert(!dup[0].shown.some(p => p.includes('AppData') || p.includes('Protected')), 'AppData and protected folders left out');
+  assert(!dup[0].shown.some(p => p.includes('AppData') || p.includes('Protected') || p.includes('Default')), 'AppData, other users and protected folders left out');
+  assert(!r.items.some(i => i.cat === 'dup' && /grpc|gcc/.test(i.title)), 'program parts are never duplicates');
 
   const inst = by('inst');
   const recut = inst.find(i => i.title.startsWith('Recut'));

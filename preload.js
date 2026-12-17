@@ -16,7 +16,11 @@ contextBridge.exposeInMainWorld('rc', {
   mapDir: p => ipcRenderer.invoke('map:dir', p),
   open: p => ipcRenderer.invoke('open', p),
   lockedReboot: () => ipcRenderer.invoke('locked:reboot'),
+  defStatus: () => ipcRenderer.invoke('def:status'),
+  defRun: what => ipcRenderer.invoke('def:run', what),
+  defOffline: () => ipcRenderer.invoke('def:offline'),
+  defOpen: () => ipcRenderer.invoke('def:open'),
   onScanDone: on('scan:done'), onScanBusy: on('scan:busy'), onScanError: on('scan:error'),
   onCleanBusy: on('clean:busy'), onCleanProgress: on('clean:progress'), onDisk: on('disk'), onUpdate: on('update-ready'),
-  onDeepBusy: on('deep:busy'), onDeepProgress: on('deep:progress'), onDeepDone: on('deep:done'),
+  onDefBusy: on('def:busy'), onDeepBusy: on('deep:busy'), onDeepProgress: on('deep:progress'), onDeepDone: on('deep:done'),
 });

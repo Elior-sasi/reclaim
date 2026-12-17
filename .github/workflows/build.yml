@@ -36,6 +36,11 @@ jobs:
           Write-Host "APP SMOKE OK"
       - name: Test - deep scan engine (fake profile)
         run: node test/deep-test.js
+      - name: Test - reading Microsoft Defender status and threat history
+        shell: pwsh
+        run: |
+          node -e "const d=require('./defender');Promise.all([d.status(),d.threats()]).then(([s,t])=>{console.log(JSON.stringify(s));console.log('threats',t.length);console.log('MpCmdRun',d.mpCmdRun(),require('fs').existsSync(d.mpCmdRun()));if(!('ok' in s)||!Array.isArray(t))process.exit(1)})"
+          Write-Host "DEFENDER READ OK"
       - name: Test - delete on next restart registers files with Windows, and the admin script parses
         shell: pwsh
         run: |
