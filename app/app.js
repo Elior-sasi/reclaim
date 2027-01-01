@@ -72,7 +72,7 @@ function viewCards() {
   if (S.deepRunning) out.push(viewProgress());
   if ((S.nobin || []).length) out.push(viewNobin());
   if (S.locked > 0) out.push(h('section', { class: 'prog', 'aria-label': 'פריטים שהיו בשימוש' },
-    h('div', { class: 'row' }, icon('ti-lock'), h('b', null, `${S.locked} פריטים היו בשימוש ולא נמחקו`),
+    h('div', { class: 'row' }, icon('ti-lock'), h('b', null, S.locked === 1 ? 'פריט אחד היה בשימוש ולא נמחק' : `${S.locked} פריטים היו בשימוש ולא נמחקו`),
       h('button', { class: 'btn push', onclick: async () => { const r = await window.rc.lockedReboot(); if (r.ok) { toast('יימחקו בהפעלה הבאה של המחשב.'); S.locked = 0; render(); } else if (r.res === 'declined') toast('לא אושרה הרשאת מנהל'); else if (r.err || r.res) toast(r.err || 'הסימון נכשל'); } }, icon('ti-power'), 'מחק בהפעלה הבאה')),
     h('p', { class: 'sub' }, 'Windows ימחק אותם כשהמחשב יופעל מחדש, לפני שתוכנות נפתחות. מחיקה סופית, עם אישור מנהל.')));
   const tiles = h('div', { class: 'tiles' });
@@ -346,7 +346,7 @@ document.querySelectorAll('nav.side button').forEach(b => b.addEventListener('cl
 window.rc.onDefBusy(v => { defBusy = v; if (!v) DEF = null; if (tab === 'protect') render(); });
 async function refresh() { S = Object.assign(S, await window.rc.state()); render(); }
 window.rc.onScanBusy(v => { S.scanning = v; if (tab === 'clean' && view === 'cards') render(); });
-window.rc.onScanDone(l => { S.last = l; S.disk = l.disk; if (!(tab === 'clean' && view === 'list')) render(); });
+window.rc.onScanDone(l => { S.last = l; S.disk = l.disk; if (!(tab === 'clean' && view === 'list')) refresh(); }); // refresh: a clean from the phone also changes what is in use / too big
 window.rc.onScanError(e => toast('הסריקה נכשלה: ' + e));
 window.rc.onCleanBusy(v => { S.cleaning = v; cleanProg = null; saidPct = -1; if (tab === 'clean') render(); });
 window.rc.onCleanProgress(p => { cleanProg = p; const b = document.querySelector('.cleanprog'); if (b) fillCleanProg(b, p); sayCleaning(p); });
