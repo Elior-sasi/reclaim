@@ -121,8 +121,8 @@ function summary(r) {
   if (r.stopped) p.push(`הניקוי נעצר אחרי ${r.done} מתוך ${r.of}`);
   if (r.erased) p.push(`נמחקו לצמיתות ${fmt(r.erased)}`);
   if (r.moved) p.push(`הועברו לסל המחזור ${fmt(r.moved)}. כדי לפנות את המקום באמת, רוקן את הסל במחשב`);
-  if (r.nobin) p.push(`${r.nobin} לא נכנסו לסל המחזור`);
-  if (r.locked) p.push(`${r.locked} בשימוש או חסומים ונשארו`);
+  if (r.nobin) p.push(`לא נכנסו לסל המחזור: ${r.nobin}`);
+  if (r.locked) p.push(`בשימוש או חסומים, ונשארו: ${r.locked}`);
   return (p.length ? p.join('. ') : 'לא היה מה למחוק') + '.';
 }
 // follows the cleaning once a second with a tiny request; returns the finished run
@@ -135,7 +135,7 @@ async function watch() {
       if (!s.cleaning) { res = s.lastClean; break; }
       const p = s.prog; $('#prog').hidden = false;
       const txt = p ? `${p.done.toLocaleString('he-IL')} מתוך ${p.of.toLocaleString('he-IL')}` : 'מתחיל...', pct = p && p.of ? Math.round(p.done / p.of * 100) : 0;
-      $('#progN').textContent = 'מנקה · ' + txt; $('#progB').textContent = p ? fmt(p.bytes) + (p.failed ? ` · ${p.failed} לא נמחקו` : '') + (p.wait >= 15 ? ` · הפריט הנוכחי לוקח כבר ${p.wait} שניות` : '') : '';
+      $('#progN').textContent = 'מנקה · ' + txt; $('#progB').textContent = p ? fmt(p.bytes) + (p.failed ? ` · לא נמחקו: ${p.failed}` : '') + (p.wait >= 15 ? ` · הפריט הנוכחי לוקח כבר ${p.wait} שניות` : '') : '';
       $('#progBar').setAttribute('aria-valuenow', pct); $('#progBar').setAttribute('aria-valuetext', txt); $('#progBar span').style.width = pct + '%';
       if (Math.floor(pct / 10) !== said) { said = Math.floor(pct / 10); $('#msg').textContent = 'מנקה, ' + txt; }
     }

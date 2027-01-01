@@ -120,7 +120,7 @@ function viewCleanProg() {
 function fillCleanProg(box, p) {
   const pct = p && p.of ? Math.round(p.done / p.of * 100) : 0, q = s => box.querySelector(s);
   q('.cp-n').textContent = 'מנקה · ' + cleanText(p);
-  q('.cp-b').textContent = p ? fmt(p.bytes) + (p.failed ? ` · ${p.failed} לא נמחקו` : '') : '';
+  q('.cp-b').textContent = p ? fmt(p.bytes) + (p.failed ? ` · לא נמחקו: ${p.failed}` : '') : '';
   q('.pbar').setAttribute('aria-valuenow', pct); q('.pbar').setAttribute('aria-valuetext', cleanText(p)); q('.pbar span').style.width = pct + '%';
   q('.cp-at').textContent = (p && p.at) || '';
   q('.cp-w').textContent = p && p.wait >= 15 ? `הפריט הזה לוקח כבר ${p.wait} שניות. אפשר לחכות או לעצור.` : '';
@@ -194,8 +194,8 @@ function cleanSummary(r) {
   if (r.admin === 'ok') parts.push('פריטי Windows נמחקו');
   if (r.admin === 'declined') parts.push('פריטי Windows לא נמחקו - לא אושרה הרשאת מנהל');
   if (r.admin === 'failed') parts.push('מחיקת פריטי Windows נכשלה');
-  if (r.nobin) parts.push(`${r.nobin} לא נכנסו לסל המחזור - אפשר למחוק אותם לצמיתות`);
-  if (r.locked) parts.push(`${r.locked} בשימוש או חסומים - אפשר למחוק אותם בהפעלה הבאה`);
+  if (r.nobin) parts.push(`לא נכנסו לסל המחזור: ${r.nobin} - אפשר למחוק אותם לצמיתות`);
+  if (r.locked) parts.push(`בשימוש או חסומים: ${r.locked} - אפשר למחוק אותם בהפעלה הבאה`);
   if (r.failed > (r.nobin || 0) + (r.locked || 0)) parts.push('יש פריטים שלא נמחקו - הסיבה ביומן, בהגדרות');
   if (r.freed) parts.push(`התפנו ${fmt(r.freed)}`);
   if (r.moved && !r.emptied) parts.push('כדי שהמקום יתפנה באמת, רוקן את סל המחזור');
@@ -332,7 +332,7 @@ function viewSettings() {
     h('label', { class: 'switch' }, login, 'להפעיל עם Windows (ברקע, ליד השעון)'),
     h('p', { class: 'sub' }, 'סגירת החלון משאירה את Reclaim ליד השעון, כדי שהסריקה השבועית וההתראות ימשיכו לעבוד.'),
     S.history.length ? h('h2', null, 'ניקויים אחרונים') : null,
-    ...S.history.slice(0, 8).map(r => h('p', { class: 'sub' }, when(r.at) + (r.moved || !r.erased ? ' · לסל המחזור ' + fmt(r.moved) : '') + (r.erased ? ' · נמחקו לצמיתות ' + fmt(r.erased) : '') + (r.failed ? ` · ${r.failed} לא נמחקו` : '') + (r.cut ? ` · נקטע באמצע (${r.done} מתוך ${r.of})` : r.stopped ? ` · נעצר (${r.done} מתוך ${r.of})` : '') + (r.emptied ? ' · סל המחזור רוקן' : '') + (r.freed ? ' · התפנו ' + fmt(r.freed) : ''))),
+    ...S.history.slice(0, 8).map(r => h('p', { class: 'sub' }, when(r.at) + (r.moved || !r.erased ? ' · לסל המחזור ' + fmt(r.moved) : '') + (r.erased ? ' · נמחקו לצמיתות ' + fmt(r.erased) : '') + (r.failed ? ` · לא נמחקו: ${r.failed}` : '') + (r.cut ? ` · נקטע באמצע (${r.done} מתוך ${r.of})` : r.stopped ? ` · נעצר (${r.done} מתוך ${r.of})` : '') + (r.emptied ? ' · סל המחזור רוקן' : '') + (r.freed ? ' · התפנו ' + fmt(r.freed) : ''))),
     h('h2', null, 'יומן שגיאות'),
     (S.log || []).length ? h('div', { class: 'list' }, ...S.log.slice(0, 20).map(x => h('div', { class: 'it' }, h('div', { style: 'flex:1;min-width:0' },
       h('div', null, x.text), x.p ? h('div', { class: 'p' }, x.p) : null, h('div', { class: 'note' }, when(x.at), x.code || x.msg ? [' · ', h('bdi', null, [x.code, x.msg].filter(Boolean).join(' - '))] : null))))) : h('p', { class: 'sub' }, 'אין שגיאות. כאן תופיע הסיבה לכל קובץ שלא נמחק.'),
