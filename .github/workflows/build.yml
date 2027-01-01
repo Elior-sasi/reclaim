@@ -66,6 +66,20 @@ jobs:
           $err = $null; [void][System.Management.Automation.Language.Parser]::ParseFile("$env:RUNNER_TEMP\adm.ps1", [ref]$null, [ref]$err)
           if ($err) { $err; throw "admin script does not parse" }
           Write-Host "ADMIN SCRIPT OK"
+      - name: What Windows really does with an item bigger than the Recycle Bin (information)
+        shell: pwsh
+        run: |
+          $k = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\Volume\" + ([regex]'\{[0-9a-f-]+\}').Match((mountvol C: /L)).Value
+          Write-Host ('RAW limit before: ' + (node -e "require('./scan').binLimits(['C:\\x']).then(l=>console.log(JSON.stringify(l)))"))
+          New-Item $k -Force | Out-Null; New-ItemProperty $k -Name MaxCapacity -Value 1 -PropertyType DWord -Force | Out-Null; New-ItemProperty $k -Name NukeOnDelete -Value 0 -PropertyType DWord -Force | Out-Null
+          Write-Host ('RAW limit 1MB: ' + (node -e "require('./scan').binLimits(['C:\\x']).then(l=>console.log(JSON.stringify(l)))"))
+          $env:RAW_OUT = "$env:RUNNER_TEMP\raw.txt"
+          $p = Start-Process cmd -ArgumentList "/c","npx electron test/trash-raw.js" -PassThru -NoNewWindow
+          if (-not $p.WaitForExit(90000)) { $p.Kill() }
+          Get-Content $env:RAW_OUT -ErrorAction SilentlyContinue
+          $n = (New-Object -ComObject Shell.Application).NameSpace(10).Items() | ForEach-Object { $_.Name } | Where-Object { $_ -like 'raw-*' }
+          Write-Host ('RAW in the bin: ' + ($n -join ', '))
+          Remove-Item $k -Recurse -Force
       - name: Package
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

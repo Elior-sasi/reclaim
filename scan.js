@@ -201,6 +201,24 @@ async function recycleBinSize() {
   const [s, n] = out.split(/\s+/).map(Number);
   return { size: s || 0, count: n || 0 };
 }
+// How big an item each drive's Recycle Bin takes, in bytes. An item above that is NOT refused by Windows - it is erased for good,
+// so Reclaim has to know before it asks. 0 = no Recycle Bin there (network / removable drive, or "delete immediately" is set).
+async function binLimits(paths) {
+  const out = {};
+  const drives = [...new Set((paths || []).map(p => path.parse(p).root.toUpperCase()))];
+  if (process.platform !== 'win32') { for (const d of drives) out[d] = Infinity; return out; }
+  for (const d of drives) out[d] = 0;
+  const letters = drives.filter(d => /^[A-Z]:\\$/.test(d)).map(d => d[0]);
+  if (!letters.length) return out;
+  const t = await ps(`$no = (Get-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer' -Name NoRecycleFiles -ErrorAction SilentlyContinue).NoRecycleFiles
+foreach ($l in '${letters.join("','")}') {
+  $d = New-Object IO.DriveInfo $l; if ($no -or $d.DriveType -ne 'Fixed' -or -not $d.IsReady) { "$l 0"; continue }
+  $g = ([regex]'\\{[0-9a-f-]+\\}').Match((mountvol "$($l):" /L)).Value
+  $k = Get-ItemProperty "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\BitBucket\\Volume\\$g" -ErrorAction SilentlyContinue
+  if ($k.NukeOnDelete) { "$l 0" } elseif ($k.MaxCapacity -ne $null) { "$l $([int64]$k.MaxCapacity * 1MB)" } else { "$l $([int64]($d.TotalSize * 0.05))" } }`);
+  for (const m of String(t || '').matchAll(/^([A-Z]) (\d+)\s*$/gm)) out[m[1] + ':\\'] = +m[2];
+  return out;
+}
 async function emptyRecycleBin() { await ps('Clear-RecycleBin -Force -ErrorAction SilentlyContinue'); }
 
 /* ---------- the scan ---------- */
@@ -288,4 +306,4 @@ async function disk() {
   } catch (_) { return { root, free: 0, total: 0 }; }
 }
 
-module.exports = { scan, disk, emptyRecycleBin, measure, inside, paths, belongsTo, installedPrograms, DEFAULTS };
+module.exports = { scan, disk, binLimits, emptyRecycleBin, measure, inside, paths, belongsTo, installedPrograms, DEFAULTS };

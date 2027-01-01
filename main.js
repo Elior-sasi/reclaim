@@ -140,10 +140,11 @@ async function runJobs(jobs, extra) {
     if (n - sent > 200 || r.done === r.of) { sent = n; send('clean:progress', cleanProg); }
     if (n - saved > 1000) { saved = n; writeJson('clean-run.json', { at: started, of: r.of, done: r.done, moved: r.moved, erased: r.erased, failed: r.failed, current: r.at }); }
   };
+  const lim = await S.binLimits(jobs.filter(j => !j.erase).map(j => j.p));
   const beat = setInterval(() => cur && report(cur), 1000); // keeps counting when one item takes long
   let r;
   try {
-    r = await C.run(jobs, { trash: p => shell.trashItem(p), measure: p => S.measure(p), progress: report, isProtected, stop: new Promise(res => { cleanStop = res; }) });
+    r = await C.run(jobs, { trash: p => shell.trashItem(p), measure: p => S.measure(p), binLimit: p => lim[path.parse(p).root.toUpperCase()] || 0, progress: report, isProtected, stop: new Promise(res => { cleanStop = res; }) });
   } finally { clearInterval(beat); cleanStop = null; cleanProg = null; try { fs.unlinkSync(path.join(dataDir(), 'clean-run.json')); } catch (_) {} }
   logProblems(r.problems);
   const keep = w => r.problems.filter(x => w.includes(x.why) && C.exists(x.p));
@@ -366,6 +367,8 @@ ipcMain.handle('fs:trash', async (_e, p) => {
   const r = await dialog.showMessageBox(win, { type: 'question', title: 'העברה לסל המחזור', buttons: ['העבר לסל המחזור', 'ביטול'], defaultId: 1, cancelId: 1,
     message: 'להעביר לסל המחזור?', detail: p + '\n\nאפשר לשחזר מסל המחזור.' });
   if (r.response !== 0) return { ok: false, err: '' };
+  const lim = (await S.binLimits([p]))[path.parse(p).root.toUpperCase()] || 0;
+  if ((await S.measure(p)).size > lim) return { ok: false, err: C.WHY.nobin + ' - הוא נשאר במקום' }; // Windows would erase it for good
   try { await shell.trashItem(p); } catch (e) { const why = await C.whyNotTrashed(p); logProblems([{ at: Date.now(), p, why, code: '', msg: String(e && e.message || e), size: 0 }]); return { ok: false, err: C.WHY[why] + ' - הוא נשאר במקום' }; }
   dropFromDeep(p); refreshTray();
   return { ok: true };
@@ -431,7 +434,7 @@ ipcMain.handle('nobin:erase', async () => {
   const list = nobin.filter(x => C.exists(x.p)); if (!list.length) return { ok: false, err: 'אין מה למחוק' };
   const r = await dialog.showMessageBox(win, { type: 'warning', title: 'מחיקה לצמיתות', buttons: ['מחק לצמיתות', 'ביטול'], defaultId: 1, cancelId: 1,
     message: `למחוק לצמיתות ${list.length === 1 ? 'פריט אחד' : list.length + ' פריטים'} (${fmt(list.reduce((a, x) => a + x.size, 0))})?`,
-    detail: 'Windows לא הצליח להעביר אותם לסל המחזור. אחרי המחיקה אי אפשר לשחזר.\n\n' + list.slice(0, 8).map(x => x.p).join('\n') + (list.length > 8 ? `\nועוד ${list.length - 8}` : '') });
+    detail: 'הם לא נכנסים לסל המחזור. אחרי המחיקה אי אפשר לשחזר.\n\n' + list.slice(0, 8).map(x => x.p).join('\n') + (list.length > 8 ? `\nועוד ${list.length - 8}` : '') });
   return r.response === 0 ? eraseNobin() : { ok: false, cancelled: true, err: '' };
 });
 ipcMain.handle('settings', async (_e, patch) => {

@@ -7,7 +7,7 @@ const fs = require('fs'), fsp = fs.promises;
 const WHY = {
   busy: 'הקובץ פתוח בתוכנה אחרת',
   denied: 'Windows חסם את הגישה לקובץ',
-  nobin: 'Windows לא הצליח להעביר לסל המחזור, כנראה כי הפריט גדול מדי בשבילו',
+  nobin: 'הפריט לא נכנס לסל המחזור, כנראה כי הוא גדול מדי בשבילו',
   stuck: 'הפעולה על הפריט נתקעה והניקוי נעצר',
   cut: 'Reclaim נסגר באמצע הניקוי',
   other: 'שגיאה לא מוכרת',
@@ -36,6 +36,7 @@ async function run(jobs, deps) {
     let size = 0;
     const work = (async () => {
       size = (await deps.measure(j.p)).size;
+      if (!j.erase && deps.binLimit && size > deps.binLimit(j.p)) throw Object.assign(new Error('bigger than the Recycle Bin of this drive'), { code: 'NOBIN' }); // Windows would erase it for good
       if (j.erase) await fsp.rm(j.p, { recursive: true, maxRetries: 2, retryDelay: 150 }); else await deps.trash(j.p);
       return 'ok';
     })();
@@ -48,7 +49,7 @@ async function run(jobs, deps) {
       }
       if (j.erase) r.erased += size; else r.moved += size;
     } catch (e) {
-      if (exists(j.p)) bad(j.erase ? byCode(e.code) || 'other' : await whyNotTrashed(j.p), e);
+      if (exists(j.p)) bad(e.code === 'NOBIN' ? 'nobin' : j.erase ? byCode(e.code) || 'other' : await whyNotTrashed(j.p), e);
     }
     r.done++;
     if (r.stopped) break;

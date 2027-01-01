@@ -14,6 +14,9 @@ const base = { trash, measure, grace: 100 };
   assert(fs.existsSync(path.join(bin, 'a')) && !fs.existsSync(b) && !fs.existsSync(d) && fs.existsSync(prot) && fs.existsSync(big));
   assert.strictEqual(r.problems[0].why, 'nobin'); assert.strictEqual(r.problems[0].size, 4096);
   assert(seen.length >= 5 && seen[seen.length - 1] === 6);
+  // bigger than the bin: never handed to Windows, which would erase it for good
+  let asked = 0; r = await C.run([{ p: big }], { ...base, binLimit: () => 4095, trash: async () => { asked++; } });
+  assert(asked === 0 && r.problems[0].why === 'nobin' && r.moved === 0 && fs.existsSync(big));
   // stop between items
   let stop; const many = Array.from({ length: 20 }, (_, i) => ({ p: mk('m' + i) }));
   r = await C.run(many, { ...base, stop: new Promise(res => { stop = res; }), trash: async p => { await trash(p); await new Promise(x => setTimeout(x, 10)); if (p.endsWith('m3')) stop(); } });
