@@ -7,6 +7,7 @@ const https = require('https');
 const S = require('./scan');
 const D = require('./deep');
 const DF = require('./defender');
+const C = require('./clean');
 const { execFile } = require('child_process');
 const os = require('os');
 
@@ -28,7 +29,7 @@ app.setAppUserModelId('il.eliorsasi.reclaim');
 
 const dataDir = () => app.getPath('userData');
 const readJson = (f, d) => { try { return JSON.parse(fs.readFileSync(path.join(dataDir(), f), 'utf8')); } catch (_) { return d; } };
-const writeJson = (f, v) => { try { fs.mkdirSync(dataDir(), { recursive: true }); fs.writeFileSync(path.join(dataDir(), f), JSON.stringify(v, null, 1)); } catch (_) {} };
+const writeJson = (f, v) => { try { fs.mkdirSync(dataDir(), { recursive: true }); const p = path.join(dataDir(), f); fs.writeFileSync(p + '.part', JSON.stringify(v, null, 1)); fs.renameSync(p + '.part', p); } catch (_) {} }; // through .part: a full disk never leaves a broken file
 
 const DEF = { fastScan: true, protected: [], weekly: true, weeklyDay: 0, weeklyHour: 10, lowOn: true, lowGB: 20, ntfy: '', login: true, remote: true, tempMinAgeHours: 24 };
 let settings = Object.assign({}, DEF, readJson('settings.json', {}));
@@ -36,6 +37,8 @@ let last = readJson('last-scan.json', null);
 let deep = readJson('last-deep.json', null); // { at, items, drives:[{root,total,free,tree}] }
 let deepRun = null, deepStop = false;
 let locked = readJson('locked.json', []); // targets that were in use at the last clean
+let nobin = readJson('nobin.json', []); // [{p,size}] - Windows could not put them in the Recycle Bin
+let cleanLog = readJson('clean-log.json', []); // why items stayed, newest first
 let history = readJson('history.json', []);
 let win = null, tray = null, quitting = false, scanning = null, cleaning = false, remote = null;
 const ICONS = path.join(__dirname, 'build', 'icons');
@@ -123,48 +126,95 @@ function runScan(why) {
   return scanning;
 }
 
-/* ---------- clean: everything goes to the Recycle Bin (the bin itself is emptied only when ticked) ---------- */
-async function clean(ids) {
+/* ---------- clean: to the Recycle Bin (the bin itself is emptied only when ticked; Adobe cache can be erased directly when asked to) ---------- */
+let cleanProg = null, cleanStop = null;
+const allItems = () => ((last && last.items) || []).concat((deep && deep.items) || []);
+const logProblems = list => { if (list.length) { cleanLog = list.slice().reverse().concat(cleanLog).slice(0, 500); writeJson('clean-log.json', cleanLog); } };
+// one run of the engine with everything around it: live progress, a journal on disk (so a run that was cut off is known), log, history
+async function runJobs(jobs, extra) {
+  let sent = 0, saved = 0, cur = null;
+  const started = Date.now();
+  const report = r => {
+    cur = r; const n = Date.now();
+    cleanProg = { done: r.done, of: r.of, bytes: r.moved + r.erased, failed: r.failed, at: r.at, wait: Math.round((n - r.since) / 1000) };
+    if (n - sent > 200 || r.done === r.of) { sent = n; send('clean:progress', cleanProg); }
+    if (n - saved > 1000) { saved = n; writeJson('clean-run.json', { at: started, of: r.of, done: r.done, moved: r.moved, erased: r.erased, failed: r.failed, current: r.at }); }
+  };
+  const beat = setInterval(() => cur && report(cur), 1000); // keeps counting when one item takes long
+  let r;
+  try {
+    r = await C.run(jobs, { trash: p => shell.trashItem(p), measure: p => S.measure(p), progress: report, isProtected, stop: new Promise(res => { cleanStop = res; }) });
+  } finally { clearInterval(beat); cleanStop = null; cleanProg = null; try { fs.unlinkSync(path.join(dataDir(), 'clean-run.json')); } catch (_) {} }
+  logProblems(r.problems);
+  const keep = w => r.problems.filter(x => w.includes(x.why) && C.exists(x.p));
+  locked = [...new Set((extra && extra.keepLists ? locked : []).concat(keep(['busy', 'denied']).map(x => x.p)))].filter(C.exists); writeJson('locked.json', locked);
+  nobin = (extra && extra.keepLists ? nobin : []).concat(keep(['nobin']).map(x => ({ p: x.p, size: x.size }))).filter(x => C.exists(x.p)); writeJson('nobin.json', nobin);
+  return r;
+}
+function addHistory(rec) { history.unshift(rec); history = history.slice(0, 200); writeJson('history.json', history); }
+// what the deep scan found and is now gone leaves its list (the deep scan is not re-run by itself)
+async function tidyDeep(ids, adminResult) {
+  if (!deep) return;
+  const items = [];
+  for (const it of deep.items) {
+    if (it.kind === 'admin') { if (!(adminResult === 'ok' && ids.has(it.id))) items.push(it); continue; }
+    const left = it.targets.filter(C.exists);
+    if (!left.length) continue;
+    if (left.length !== it.targets.length) { it.targets = left; it.count = left.length; it.size = 0; for (const t of left) it.size += (await S.measure(t)).size; }
+    items.push(it);
+  }
+  deep.items = items; writeJson('last-deep.json', deep); send('deep:done', deepSummary());
+}
+async function clean(ids, opts) {
   if (cleaning) return { ok: false, err: 'כבר מנקה' };
   if (!last) return { ok: false, err: 'צריך לסרוק קודם' };
   cleaning = true; send('clean:busy', true);
-  const before = (await S.disk()).free;
-  let moved = 0, failed = 0, emptied = false, adminResult = null; const lockedNow = [];
+  const want = new Set(ids || []), erase = !!(opts && opts.eraseAdobe);
+  const rec = { at: Date.now(), moved: 0, erased: 0, failed: 0, emptied: false, admin: null, freed: 0, locked: 0, nobin: 0, stopped: false };
   try {
-    const want = new Set(ids || []);
-    const prot = settings.protected || [];
-    const all = last.items.concat((deep && deep.items) || []);
-    const admin = all.filter(it => it.kind === 'admin' && want.has(it.id));
-    if (admin.length) adminResult = await runAdmin(admin.map(it => it.action));
-    for (const it of all) {
-      if (!want.has(it.id) || it.kind === 'admin') continue;
-      if (it.kind === 'bin') { await S.emptyRecycleBin(); emptied = true; continue; }
-      let done = 0;
-      for (const t of it.targets) {
-        if (prot.some(r => S.inside(t, r) || S.inside(r, t))) continue; // protected since the scan
-        try {
-          const m = await S.measure(t);
-          await shell.trashItem(t);
-          moved += m.size; done++;
-        } catch (_) { failed++; lockedNow.push(t); } // in use or blocked by Windows - left where it is
-        if (done % 25 === 0) send('clean:progress', { id: it.id, done, of: it.targets.length });
-      }
-    }
+    const before = (await S.disk()).free;
+    const chosen = allItems().filter(it => want.has(it.id));
+    const admin = chosen.filter(it => it.kind === 'admin');
+    if (admin.length) rec.admin = await runAdmin(admin.map(it => it.action));
+    if (chosen.some(it => it.kind === 'bin')) { await S.emptyRecycleBin(); rec.emptied = true; }
+    const jobs = [];
+    for (const it of chosen) if (it.kind !== 'admin' && it.kind !== 'bin') for (const p of it.targets) jobs.push({ p, erase: erase && it.cat === 'adobe' });
+    const r = await runJobs(jobs);
+    Object.assign(rec, { moved: r.moved, erased: r.erased, failed: r.failed, stopped: r.stopped, done: r.done, of: r.of, locked: locked.length, nobin: nobin.length, nobinSize: nobin.reduce((a, x) => a + x.size, 0) });
+    rec.freed = Math.max(0, (await S.disk()).free - before);
+    await tidyDeep(want, rec.admin);
+  } catch (e) {
+    rec.err = String((e && e.message) || e);
+    logProblems([{ at: Date.now(), p: '', why: 'other', code: (e && e.code) || '', msg: rec.err, size: 0 }]);
   } finally { cleaning = false; send('clean:busy', false); }
-  const after = (await S.disk()).free;
-  locked = [...new Set(lockedNow.filter(t => fs.existsSync(t)))]; writeJson('locked.json', locked);
-  const rec = { at: Date.now(), moved, failed, emptied, admin: adminResult, freed: Math.max(0, after - before), locked: locked.length };
-  if (deep) { // what the deep scan found and is now gone leaves its list (the deep scan is not re-run by itself)
-    deep.items = deep.items.filter(it => {
-      if (it.kind === 'admin') return !(adminResult === 'ok' && (ids || []).includes(it.id));
-      it.targets = it.targets.filter(t => fs.existsSync(t));
-      return it.targets.length > 0;
-    });
-    writeJson('last-deep.json', deep); send('deep:done', deepSummary());
-  }
-  history.unshift(rec); history = history.slice(0, 200); writeJson('history.json', history);
+  addHistory(rec);
   await runScan('after-clean');
-  return Object.assign({ ok: true }, rec);
+  return rec.err ? { ok: false, err: 'הניקוי נכשל: ' + rec.err } : Object.assign({ ok: true }, rec);
+}
+// items Windows could not put in the Recycle Bin: erased for good, only after a yes (a dialog here, a confirm on the phone page)
+async function eraseNobin() {
+  if (cleaning) return { ok: false, err: 'כבר מנקה' };
+  const list = nobin.filter(x => C.exists(x.p));
+  if (!list.length) return { ok: false, err: 'אין מה למחוק' };
+  cleaning = true; send('clean:busy', true);
+  const rec = { at: Date.now(), moved: 0, erased: 0, failed: 0, emptied: false, admin: null, freed: 0, locked: 0, nobin: 0 };
+  try {
+    const before = (await S.disk()).free;
+    const r = await runJobs(list.map(x => ({ p: x.p, erase: true })), { keepLists: true });
+    Object.assign(rec, { erased: r.erased, failed: r.failed, stopped: r.stopped, done: r.done, of: r.of, locked: locked.length, nobin: nobin.length });
+    rec.freed = Math.max(0, (await S.disk()).free - before);
+    await tidyDeep(new Set(), null);
+  } catch (e) { rec.err = String((e && e.message) || e); } finally { cleaning = false; send('clean:busy', false); }
+  addHistory(rec);
+  await runScan('after-clean');
+  return rec.err ? { ok: false, err: 'המחיקה נכשלה: ' + rec.err } : Object.assign({ ok: true }, rec);
+}
+// a journal left on disk means the last run never finished (closed, crashed, power cut)
+function recoverCut() {
+  const j = readJson('clean-run.json', null); if (!j) return;
+  addHistory({ at: j.at, moved: j.moved || 0, erased: j.erased || 0, failed: j.failed || 0, done: j.done, of: j.of, emptied: false, freed: 0, cut: true });
+  logProblems([{ at: j.at, p: j.current || '', why: 'cut', code: '', msg: `${j.done} / ${j.of}`, size: 0 }]);
+  try { fs.unlinkSync(path.join(dataDir(), 'clean-run.json')); } catch (_) {}
 }
 
 /* ---------- deep scan (button only) ---------- */
@@ -246,7 +296,7 @@ function nextWeekly() {
 }
 
 /* ---------- IPC ---------- */
-ipcMain.handle('state', async () => ({ settings, last, deep: deepSummary(), deepRunning: !!deepRun, locked: locked.filter(t => fs.existsSync(t)).length, history: history.slice(0, 30), disk: await S.disk(), scanning: !!scanning, cleaning, next: nextWeekly(), version: app.getVersion(), remote: remote ? await remote.info() : null }));
+ipcMain.handle('state', async () => ({ settings, last, deep: deepSummary(), deepRunning: !!deepRun, locked: locked.filter(t => fs.existsSync(t)).length, nobin: nobin.filter(x => C.exists(x.p)), cleanProg, log: cleanLog.slice(0, 60).map(x => Object.assign({ text: C.WHY[x.why] || C.WHY.other }, x)), history: history.slice(0, 30), disk: await S.disk(), scanning: !!scanning, cleaning, next: nextWeekly(), version: app.getVersion(), remote: remote ? await remote.info() : null }));
 ipcMain.handle('scan', () => runScan('manual'));
 ipcMain.handle('deep:start', () => { runDeep(); return true; });
 ipcMain.handle('deep:cancel', () => { deepStop = true; return true; });
@@ -316,7 +366,7 @@ ipcMain.handle('fs:trash', async (_e, p) => {
   const r = await dialog.showMessageBox(win, { type: 'question', title: 'העברה לסל המחזור', buttons: ['העבר לסל המחזור', 'ביטול'], defaultId: 1, cancelId: 1,
     message: 'להעביר לסל המחזור?', detail: p + '\n\nאפשר לשחזר מסל המחזור.' });
   if (r.response !== 0) return { ok: false, err: '' };
-  try { await shell.trashItem(p); } catch (e) { return { ok: false, err: 'הקובץ בשימוש או חסום - אפשר לנסות שוב אחרי שסוגרים את התוכנה' }; }
+  try { await shell.trashItem(p); } catch (e) { const why = await C.whyNotTrashed(p); logProblems([{ at: Date.now(), p, why, code: '', msg: String(e && e.message || e), size: 0 }]); return { ok: false, err: C.WHY[why] + ' - הוא נשאר במקום' }; }
   dropFromDeep(p); refreshTray();
   return { ok: true };
 });
@@ -364,7 +414,26 @@ ipcMain.handle('map:dir', async (_e, p) => {
   return D.folderNode(p);
 });
 ipcMain.handle('open', (_e, p) => { if (typeof p === 'string' && deep && deep.drives.some(d => S.inside(p, d.root))) shell.openPath(p); });
-ipcMain.handle('clean', (_e, ids) => clean(ids));
+ipcMain.handle('clean', async (_e, ids) => {
+  const ad = allItems().filter(it => it.cat === 'adobe' && (ids || []).includes(it.id));
+  let eraseAdobe = false;
+  if (ad.length && !cleaning) {
+    const r = await dialog.showMessageBox(win, { type: 'question', title: 'מטמון Adobe', buttons: ['מחק ישירות', 'העבר לסל המחזור', 'ביטול'], defaultId: 2, cancelId: 2,
+      message: `איך לנקות את מטמון Adobe (${fmt(ad.reduce((a, i) => a + i.size, 0))})?`,
+      detail: 'מחיקה ישירה מפנה את המקום מיד, ואי אפשר לשחזר אותה. אלה קבצי עזר - Premiere ו-After Effects בונים אותם מחדש כשצריך.\nכדאי לסגור קודם את תוכנות Adobe.\n\n' + ad.slice(0, 5).map(i => (i.shown || [])[0]).join('\n') + (ids.length > ad.length ? '\n\nשאר הפריטים שסימנת יעברו לסל המחזור.' : '') });
+    if (r.response === 2) return { ok: false, cancelled: true, err: '' };
+    eraseAdobe = r.response === 0;
+  }
+  return clean(ids, { eraseAdobe });
+});
+ipcMain.handle('clean:stop', () => { if (cleanStop) cleanStop(); return true; });
+ipcMain.handle('nobin:erase', async () => {
+  const list = nobin.filter(x => C.exists(x.p)); if (!list.length) return { ok: false, err: 'אין מה למחוק' };
+  const r = await dialog.showMessageBox(win, { type: 'warning', title: 'מחיקה לצמיתות', buttons: ['מחק לצמיתות', 'ביטול'], defaultId: 1, cancelId: 1,
+    message: `למחוק לצמיתות ${list.length === 1 ? 'פריט אחד' : list.length + ' פריטים'} (${fmt(list.reduce((a, x) => a + x.size, 0))})?`,
+    detail: 'Windows לא הצליח להעביר אותם לסל המחזור. אחרי המחיקה אי אפשר לשחזר.\n\n' + list.slice(0, 8).map(x => x.p).join('\n') + (list.length > 8 ? `\nועוד ${list.length - 8}` : '') });
+  return r.response === 0 ? eraseNobin() : { ok: false, cancelled: true, err: '' };
+});
 ipcMain.handle('settings', async (_e, patch) => {
   const allowed = Object.keys(DEF);
   for (const k of Object.keys(patch || {})) if (allowed.includes(k)) settings[k] = patch[k];
@@ -398,13 +467,15 @@ if (mftJob < 0) app.on('second-instance', show);
 app.on('before-quit', () => { quitting = true; });
 app.whenReady().then(async () => {
   if (mftJob > 0) return; // helper mode: no window, no tray
+  recoverCut();
   createWindow();
   tray = new Tray(trayImg(false));
   tray.on('click', show);
   if (app.isPackaged) app.setLoginItemSettings({ openAtLogin: !!settings.login, args: ['--hidden'] });
   remote = require('./remote').create({
     dataDir, readJson, writeJson, appDir: __dirname,
-    state: async () => ({ last, deep: deepSummary(), deepRunning: !!deepRun, disk: await S.disk(), scanning: !!scanning, cleaning, next: nextWeekly() }),
+    state: async () => ({ last, deep: deepSummary(), deepRunning: !!deepRun, disk: await S.disk(), scanning: !!scanning, cleaning, cleanProg, nobin: nobin.filter(x => C.exists(x.p)), next: nextWeekly() }),
+    progress: () => ({ cleaning, prog: cleanProg, lastClean: history[0] || null }), stop: () => { if (cleanStop) cleanStop(); }, eraseNobin,
     scan: () => runScan('phone'), deep: () => runDeep(), clean, iconFile: path.join(ICONS, 'app.png'),
   });
   await remote.configure(!!settings.remote);

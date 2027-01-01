@@ -133,6 +133,43 @@ Check (Test-Path $orig) 'original kept'
 Check (-not (Test-Path $inst)) 'old installer moved to the Recycle Bin'
 Check (Test-Path $adobe) 'Adobe cache (not chosen) still there'
 
+# a file that is open in another program stays, and the reason is known
+function Api($path, $body) { Invoke-RestMethod "$api/$path" -Method Post -Headers $h -ContentType 'application/json' -Body ($body | ConvertTo-Json) -TimeoutSec 300 }
+$adobeId = (@($di) | Where-Object { $_.cat -eq 'adobe' }).id
+$lock = [IO.File]::Open($adobe, 'Open', 'Read', 'Read')
+$r = Api 'clean' @{ ids = @($adobeId) }
+Write-Host ($r | ConvertTo-Json -Compress)
+Check ($r.failed -eq 1 -and $r.locked -eq 1 -and $r.nobin -eq 0) 'open file: stays, reported as in use'
+$log = Get-Content (Join-Path $ud 'clean-log.json') -Raw -Encoding utf8 | ConvertFrom-Json
+Write-Host ('LOG ' + (@($log)[0] | ConvertTo-Json -Compress))
+Check (@('busy', 'denied') -contains @($log)[0].why) 'the log has the real reason'
+$lock.Close()
+
+# a file too big for the Recycle Bin: Recycle Bin limited to 1MB, app restarted
+Stop-Process -Id $app.Id -Force; Start-Sleep 3
+$guid = ([regex]'\{[0-9a-f-]+\}').Match((mountvol C: /L)).Value
+$k = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\Volume\$guid"
+New-Item $k -Force | Out-Null
+New-ItemProperty $k -Name MaxCapacity -Value 1 -PropertyType DWord -Force | Out-Null; New-ItemProperty $k -Name NukeOnDelete -Value 0 -PropertyType DWord -Force | Out-Null
+# also a journal left from a run that was cut off
+'{"at":1767225600000,"of":9,"done":4,"moved":5,"erased":0,"failed":0,"current":"C:\\x"}' | Set-Content (Join-Path $ud 'clean-run.json') -Encoding ascii
+$app = Start-Process $exe -PassThru
+for ($i = 0; $i -lt 60; $i++) { Start-Sleep 2; try { $st = Invoke-RestMethod "$api/state" -Headers $h; break } catch {} }
+Start-Sleep 5
+$hist = Get-Content (Join-Path $ud 'history.json') -Raw -Encoding utf8 | ConvertFrom-Json
+Check (@($hist)[0].cut -and @($hist)[0].done -eq 4) 'a run that was cut off is in the history'
+$r = Api 'clean' @{ ids = @($adobeId) }
+Write-Host ($r | ConvertTo-Json -Compress)
+Check ($r.nobin -eq 1 -and $r.locked -eq 0 -and (Test-Path $adobe)) 'file too big for the Recycle Bin: stays, and is not called "in use"'
+Start-Sleep 2; Shot '5-nobin'
+$r = Api 'erase-nobin' @{ yes = $false }
+Check (-not $r.ok -and (Test-Path $adobe)) 'nothing is erased without a yes'
+$r = Api 'erase-nobin' @{ yes = $true }
+Check ($r.ok -and $r.erased -eq 4MB -and -not (Test-Path $adobe)) 'erased for good after a yes'
+$st = Invoke-RestMethod "$api/state" -Headers $h
+Check (@($st.nobin | Where-Object { $_ }).Count -eq 0) 'the banner is gone'
+Check (-not (@($st.deep.items) | Where-Object { $_.cat -eq 'adobe' })) 'the Adobe card is gone too'
+
 # the map tab, in the real window
 Stop-Process -Id $app.Id -Force; Start-Sleep 3
 $env:RECLAIM_SHOW_TAB = 'map'; $app = Start-Process $exe -PassThru; Start-Sleep 12; Shot '4-map'; $env:RECLAIM_SHOW_TAB = ''

@@ -43,6 +43,17 @@ button[disabled] { opacity: .55; }
     <div class="meter" id="meter" role="img"></div>
     <div class="sub" id="legend"></div>
   </div>
+  <div class="card" id="prog" hidden>
+    <div class="t" id="progN"></div>
+    <div class="meter" id="progBar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-label="ניקוי"><span style="background:var(--accent)"></span></div>
+    <div class="sub" id="progB"></div>
+    <button id="stop">עצור את הניקוי</button>
+  </div>
+  <div class="card" id="nobin" hidden>
+    <div class="t" id="nobinT"></div>
+    <div class="sub">כנראה שהם גדולים מדי בשביל סל המחזור.</div>
+    <button id="nobinGo">מחק לצמיתות</button>
+  </div>
   <div id="cards"></div>
   <button class="pri" id="cleanAll" hidden></button>
   <button id="scan">סריקה מהירה</button>
@@ -78,6 +89,10 @@ async function load() {
   $('#legend').textContent = `אפשר לפנות ${fmt(can)} · מתוך ${fmt(d.total)}`;
   $('#deep').disabled = busy || s.deepRunning; $('#deep').textContent = s.deepRunning ? 'סריקה עמוקה רצה...' : 'סריקה עמוקה';
   $('#when').textContent = s.deepRunning ? 'סריקה עמוקה רצה - זה לוקח כמה דקות' : s.scanning ? 'סורק עכשיו...' : s.cleaning ? 'מנקה עכשיו...' : s.last ? 'סריקה אחרונה: ' + when(s.last.at) : 'עוד לא נסרק';
+  const nb = s.nobin || []; $('#nobin').hidden = !nb.length; nobin = nb;
+  $('#nobinT').textContent = `${nb.length === 1 ? 'פריט אחד לא נכנס' : nb.length + ' פריטים לא נכנסו'} לסל המחזור · ${fmt(nb.reduce((a, x) => a + x.size, 0))}`;
+  $('#nobinGo').disabled = busy || s.cleaning;
+  if (s.cleaning && !busy) watch();
   const cards = $('#cards'); cards.replaceChildren();
   let safeAll = 0;
   for (const [c, t] of Object.entries(CATS)) {
@@ -89,19 +104,60 @@ async function load() {
     const top = el('div', 'top'); top.append(el('span', 't', t), el('span', 'n', fmt(size))); card.append(top);
     card.append(el('div', 'sub', list.length ? list.map(i => i.title).slice(0, 3).join(', ') : 'לא נמצא כלום'));
     card.append(el('span', !list.length || safe === size ? 'tag' : 'tag warn', !list.length ? 'נקי' : safe === size ? 'בטוח למחוק' : 'לבדוק במחשב'));
-    if (safe > 0) { const b = el('button', 'pri', 'נקה ' + t + ' · ' + fmt(safe)); b.disabled = busy || s.cleaning; b.onclick = () => clean({ cat: c }); card.append(b); }
+    if (safe > 0) { const b = el('button', 'pri', 'נקה ' + t + ' · ' + fmt(safe)); b.disabled = busy || s.cleaning; b.onclick = () => clean({ cat: c }); card.append(b);
+      if (c === 'adobe') { b.textContent = 'העבר לסל המחזור · ' + fmt(safe); b.className = '';
+        const d = el('button', 'pri', 'מחק ישירות · ' + fmt(safe)); d.disabled = busy || s.cleaning;
+        d.onclick = () => { if (confirm(`למחוק לצמיתות ${fmt(safe)} של מטמון Adobe? אי אפשר לשחזר. Premiere ו-After Effects יבנו אותו מחדש כשצריך. כדאי לסגור אותן קודם.`)) clean({ cat: c, erase: true }); };
+        b.before(d); } }
     cards.append(card);
   }
   const all = $('#cleanAll'); all.hidden = !(safeAll > 0); all.textContent = 'נקה את כל הבטוחים · ' + fmt(safeAll); all.disabled = busy || s.cleaning;
   $('#scan').disabled = busy || s.scanning;
 }
-async function clean(body) {
-  busy = true; $('#msg').textContent = 'מעביר לסל המחזור...'; load();
-  const r = await api('clean', body);
-  busy = false;
-  $('#msg').textContent = r.ok ? `הועברו לסל המחזור ${fmt(r.moved)}` + (r.failed ? ` · ${r.failed} בשימוש ונשארו` : '') + '. כדי לפנות את המקום באמת, רוקן את סל המחזור במחשב.' : (r.err || 'הניקוי נכשל');
-  load();
+let nobin = [], watching = false, said = -1;
+function summary(r) {
+  if (!r.ok) return r.err || 'הניקוי נכשל';
+  const p = [];
+  if (r.stopped) p.push(`הניקוי נעצר אחרי ${r.done} מתוך ${r.of}`);
+  if (r.erased) p.push(`נמחקו לצמיתות ${fmt(r.erased)}`);
+  if (r.moved) p.push(`הועברו לסל המחזור ${fmt(r.moved)}. כדי לפנות את המקום באמת, רוקן את הסל במחשב`);
+  if (r.nobin) p.push(`${r.nobin} לא נכנסו לסל המחזור`);
+  if (r.locked) p.push(`${r.locked} בשימוש או חסומים ונשארו`);
+  return (p.length ? p.join('. ') : 'לא היה מה למחוק') + '.';
 }
+// follows the cleaning once a second with a tiny request; returns the finished run
+async function watch() {
+  if (watching) return null; watching = true; said = -1; let fails = 0, res = null;
+  for (;;) {
+    const s = await api('progress');
+    if (!s.ok) { if (++fails > 20) break; } else {
+      fails = 0;
+      if (!s.cleaning) { res = s.lastClean; break; }
+      const p = s.prog; $('#prog').hidden = false;
+      const txt = p ? `${p.done.toLocaleString('he-IL')} מתוך ${p.of.toLocaleString('he-IL')}` : 'מתחיל...', pct = p && p.of ? Math.round(p.done / p.of * 100) : 0;
+      $('#progN').textContent = 'מנקה · ' + txt; $('#progB').textContent = p ? fmt(p.bytes) + (p.failed ? ` · ${p.failed} לא נמחקו` : '') + (p.wait >= 15 ? ` · הפריט הנוכחי לוקח כבר ${p.wait} שניות` : '') : '';
+      $('#progBar').setAttribute('aria-valuenow', pct); $('#progBar').setAttribute('aria-valuetext', txt); $('#progBar span').style.width = pct + '%';
+      if (Math.floor(pct / 10) !== said) { said = Math.floor(pct / 10); $('#msg').textContent = 'מנקה, ' + txt; }
+    }
+    await new Promise(r => setTimeout(r, 1000));
+  }
+  watching = false; $('#prog').hidden = true; return res;
+}
+async function act(path, body) {
+  busy = true; $('#msg').textContent = 'מתחיל לנקות...'; load();
+  const prev = ((await api('progress')).lastClean || {}).at;
+  let done = null; const call = api(path, body).then(r => { done = r; });
+  await new Promise(r => setTimeout(r, 400));
+  let seen = await watch(); if (seen && seen.at === prev) seen = null; // that was the run before this one
+  await Promise.race([call, new Promise(r => setTimeout(r, seen ? 3000 : 60000))]);
+  busy = false;
+  // Safari can drop a long request while the cleaning itself goes on - then the computer's own record is the answer
+  const r = done && (done.ok || !seen) ? done : seen ? Object.assign({ ok: !seen.err }, seen) : done || { ok: false, err: 'אין תשובה מהמחשב' };
+  $('#msg').textContent = summary(r); load();
+}
+const clean = body => act('clean', body);
+$('#stop').onclick = () => { $('#msg').textContent = 'עוצר...'; api('stop', {}); };
+$('#nobinGo').onclick = () => { if (confirm('למחוק לצמיתות? אי אפשר לשחזר.\n\n' + nobin.slice(0, 5).map(x => x.p.split('\\').pop()).join('\n') + (nobin.length > 5 ? '\nועוד ' + (nobin.length - 5) : ''))) act('erase-nobin', { yes: true }); };
 $('#cleanAll').onclick = () => clean({ cat: 'all' });
 $('#deep').onclick = async () => { $('#msg').textContent = 'הסריקה העמוקה התחילה. אפשר לסגור את הדף ולחזור.'; await api('deep', {}); setTimeout(load, 1500); };
 $('#scan').onclick = async () => { $('#msg').textContent = 'הסריקה התחילה'; await api('scan', {}); setTimeout(load, 1500); };

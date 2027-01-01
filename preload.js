@@ -4,6 +4,8 @@ contextBridge.exposeInMainWorld('rc', {
   state: () => ipcRenderer.invoke('state'),
   scan: () => ipcRenderer.invoke('scan'),
   clean: ids => ipcRenderer.invoke('clean', ids),
+  cleanStop: () => ipcRenderer.invoke('clean:stop'),
+  nobinErase: () => ipcRenderer.invoke('nobin:erase'),
   settings: patch => ipcRenderer.invoke('settings', patch),
   pickFolder: () => ipcRenderer.invoke('pickFolder'),
   reveal: p => ipcRenderer.invoke('reveal', p),

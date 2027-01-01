@@ -23,6 +23,8 @@ jobs:
         run: npm version "1.${{ github.run_number }}.0" --no-git-tag-version --allow-same-version
       - name: Test - the scan finds the junk and only the junk (fake profile)
         run: node test/scan-test.js
+      - name: Test - cleaning engine (in use / cannot be recycled / stop / direct erase)
+        run: node test/clean-test.js
       - name: Test - a real scan inside the app on Windows (registry, Recycle Bin, disk)
         shell: pwsh
         run: |

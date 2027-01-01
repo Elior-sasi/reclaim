@@ -166,3 +166,4 @@ select option { background: var(--bg2); }
   .wtypes { width: 175px; } .tr { grid-template-columns: minmax(130px, 1fr) 76px 70px; } .tr .cnt, .tr.th span:nth-child(4) { display: none; } .tr .pc .pbar2 { display: none; }
   nav.side { width: 190px; } main { padding: 22px 20px 30px; }
 }
+.vh { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }

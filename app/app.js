@@ -2,7 +2,7 @@
 const $ = s => document.querySelector(s);
 const main = $('#main');
 let S = { last: null, deep: null, settings: {}, disk: { free: 0, total: 0 }, scanning: false, cleaning: false, deepRunning: false, history: [] };
-let tab = 'clean', view = 'cards', listCat = 'all', checked = new Set(), progress = '', deepProg = null;
+let tab = 'clean', view = 'cards', listCat = 'all', checked = new Set(), cleanProg = null, deepProg = null;
 
 const GB = 1024 ** 3;
 const fmt = b => b >= 1024 * GB ? (b / 1024 / GB).toFixed(1) + 'TB' : b >= GB ? (b / GB).toFixed(b >= 10 * GB ? 0 : 1) + 'GB' : b >= 1024 ** 2 ? Math.round(b / 1024 ** 2) + 'MB' : Math.max(0, Math.round((b || 0) / 1024)) + 'KB';
@@ -68,7 +68,9 @@ function viewCards() {
           ? h('button', { class: 'btn big', onclick: () => window.rc.deepCancel() }, icon('ti-player-stop'), 'עצור סריקה עמוקה')
           : h('button', { class: 'btn pri big', onclick: () => { S.deepRunning = true; deepProg = null; window.rc.deepStart(); render(); } }, icon('ti-radar-2'), S.deep ? 'סריקה עמוקה שוב' : 'סריקה עמוקה'),
         h('button', { class: 'btn', onclick: doScan, 'aria-disabled': S.scanning ? 'true' : null }, icon(S.scanning ? 'ti-loader-2 spin' : 'ti-bolt'), S.scanning ? 'סורק...' : 'סריקה מהירה'))))];
+  if (S.cleaning) out.push(viewCleanProg());
   if (S.deepRunning) out.push(viewProgress());
+  if ((S.nobin || []).length) out.push(viewNobin());
   if (S.locked > 0) out.push(h('section', { class: 'prog', 'aria-label': 'פריטים שהיו בשימוש' },
     h('div', { class: 'row' }, icon('ti-lock'), h('b', null, `${S.locked} פריטים היו בשימוש ולא נמחקו`),
       h('button', { class: 'btn push', onclick: async () => { const r = await window.rc.lockedReboot(); if (r.ok) { toast('יימחקו בהפעלה הבאה של המחשב.'); S.locked = 0; render(); } else if (r.res === 'declined') toast('לא אושרה הרשאת מנהל'); else if (r.err || r.res) toast(r.err || 'הסימון נכשל'); } }, icon('ti-power'), 'מחק בהפעלה הבאה')),
@@ -92,18 +94,49 @@ function viewCards() {
     h('button', { class: 'btn', onclick: () => openList('all') }, icon('ti-list-check'), 'כל מה שנמצא'),
     bin ? h('button', { class: 'btn', onclick: () => openList('all') }, icon('ti-recycle'), 'בסל המחזור: ' + fmt(bin.size)) : null,
     S.settings.weekly ? h('span', { class: 'sub' }, 'סריקה מהירה הבאה: ' + when(S.next)) : null));
-  if (progress) out.push(h('p', { class: 'sub', role: 'status' }, progress));
   return out;
 }
 function viewProgress() {
   const p = deepProg || { phase: 'walk', files: 0, bytes: 0 };
   const known = p.of > 0 && p.phase !== 'walk';
-  return h('section', { class: 'prog', 'aria-label': 'התקדמות הסריקה העמוקה' },
+  return h('section', { class: 'prog deepprog', 'aria-label': 'התקדמות הסריקה העמוקה' },
     h('div', { class: 'row' }, icon('ti-loader-2 spin'), h('b', null, (PHASES[p.phase] || 'סורק') + (known ? ` · ${p.i.toLocaleString('he-IL')} מתוך ${p.of.toLocaleString('he-IL')}` : '')), h('span', { class: 'sub push' }, `${(p.files || 0).toLocaleString('he-IL')} קבצים · ${fmt(p.bytes || 0)} · ${Math.round((p.ms || 0) / 1000)} שניות`)),
     h('div', { class: 'pbar' + (known ? '' : ' ind'), role: 'progressbar', 'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-valuenow': known ? Math.round(p.i / p.of * 100) : null, 'aria-label': PHASES[p.phase] || 'סורק' },
       h('span', { style: known ? `width:${Math.round(p.i / p.of * 100)}%` : '' })),
     p.at ? h('div', { class: 'at' }, p.at) : null,
     h('p', { class: 'sub' }, 'אפשר להמשיך לעבוד בזמן הסריקה. שום דבר לא נמחק בלי שתסמן ותאשר.'));
+}
+
+// live cleaning progress: built once, then only its texts change, so the screen reader and the focus stay where they are
+const cleanText = p => !p ? 'מתחיל לנקות...' : `${p.done.toLocaleString('he-IL')} מתוך ${p.of.toLocaleString('he-IL')}`;
+function viewCleanProg() {
+  const box = h('section', { class: 'prog cleanprog', 'aria-label': 'התקדמות הניקוי' },
+    h('div', { class: 'row' }, icon('ti-loader-2 spin'), h('b', { class: 'cp-n' }), h('span', { class: 'sub cp-b' }),
+      h('button', { class: 'btn push', onclick: e => { e.currentTarget.setAttribute('aria-disabled', 'true'); e.currentTarget.lastChild.textContent = 'עוצר...'; window.rc.cleanStop(); } }, icon('ti-player-stop'), 'עצור')),
+    h('div', { class: 'pbar', role: 'progressbar', 'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-label': 'ניקוי' }, h('span')),
+    h('div', { class: 'at cp-at' }), h('p', { class: 'sub cp-w' }));
+  fillCleanProg(box, cleanProg); return box;
+}
+function fillCleanProg(box, p) {
+  const pct = p && p.of ? Math.round(p.done / p.of * 100) : 0, q = s => box.querySelector(s);
+  q('.cp-n').textContent = 'מנקה · ' + cleanText(p);
+  q('.cp-b').textContent = p ? fmt(p.bytes) + (p.failed ? ` · ${p.failed} לא נמחקו` : '') : '';
+  q('.pbar').setAttribute('aria-valuenow', pct); q('.pbar').setAttribute('aria-valuetext', cleanText(p)); q('.pbar span').style.width = pct + '%';
+  q('.cp-at').textContent = (p && p.at) || '';
+  q('.cp-w').textContent = p && p.wait >= 15 ? `הפריט הזה לוקח כבר ${p.wait} שניות. אפשר לחכות או לעצור.` : '';
+}
+let saidPct = -1;
+function sayCleaning(p) { // one short announcement every 10%
+  const s = Math.floor((p.of ? p.done / p.of : 0) * 10); if (s === saidPct) return; saidPct = s;
+  const l = $('#live'); if (l) l.textContent = 'מנקה, ' + cleanText(p);
+}
+function viewNobin() {
+  const l = S.nobin, size = l.reduce((a, x) => a + x.size, 0);
+  return h('section', { class: 'prog', 'aria-label': 'פריטים שלא נכנסו לסל המחזור' },
+    h('div', { class: 'row' }, icon('ti-trash-x'), h('b', null, `${l.length === 1 ? 'פריט אחד לא נכנס' : l.length + ' פריטים לא נכנסו'} לסל המחזור · ${fmt(size)}`),
+      h('button', { class: 'btn push', 'aria-disabled': S.cleaning ? 'true' : null, onclick: async () => { if (S.cleaning) return; const r = await window.rc.nobinErase(); if (r.cancelled) return; await refresh(); toast(r.ok ? cleanSummary(r) : r.err || 'המחיקה נכשלה', 12000); } }, icon('ti-trash'), 'מחק לצמיתות')),
+    ...l.slice(0, 3).map(x => h('div', { class: 'at' }, x.p)), l.length > 3 ? h('p', { class: 'sub' }, `ועוד ${l.length - 3}`) : null,
+    h('p', { class: 'sub' }, 'כנראה שהם גדולים מדי בשביל סל המחזור. מחיקה לצמיתות מפנה את המקום מיד, ואי אפשר לשחזר אותה.'));
 }
 
 /* ---------- cleaning: the list with checkboxes ---------- */
@@ -123,7 +156,7 @@ function viewList() {
   go.onclick = () => { const ids = [...checked].filter(id => shown.some(i => i.id === id)); if (ids.length) cleanIds(ids); };
   const out = [h('div', { class: 'row' },
     h('button', { class: 'btn', onclick: () => { view = 'cards'; render(); } }, icon('ti-arrow-right'), 'חזרה'),
-    h('h1', null, listCat === 'all' ? 'כל מה שנמצא' : CATS[listCat].t))];
+    h('h1', null, listCat === 'all' ? 'כל מה שנמצא' : CATS[listCat].t)), S.cleaning ? viewCleanProg() : null];
   const box = h('div', { class: 'list', role: 'group', 'aria-label': 'פריטים לניקוי' });
   for (const [c, meta] of Object.entries(CATS)) {
     const list = shown.filter(i => i.cat === c && i.kind !== 'bin').concat(c === 'temp' ? shown.filter(i => i.kind === 'bin') : []);
@@ -152,24 +185,29 @@ function viewList() {
 }
 
 async function doScan() { if (S.scanning) return; S.scanning = true; render(); await window.rc.scan(); }
-async function cleanIds(ids) {
-  if (S.cleaning) return;
-  S.cleaning = true; progress = 'מנקה...'; render();
-  const r = await window.rc.clean(ids);
-  progress = '';
-  if (!r.ok) { toast(r.err || 'הניקוי נכשל'); return; }
-  view = 'cards';
+function cleanSummary(r) {
   const parts = [];
+  if (r.stopped) parts.push(`הניקוי נעצר אחרי ${r.done} מתוך ${r.of}`);
+  if (r.erased) parts.push(`נמחקו לצמיתות ${fmt(r.erased)}`);
   if (r.moved) parts.push(`הועברו לסל המחזור ${fmt(r.moved)}`);
   if (r.emptied) parts.push('סל המחזור רוקן');
   if (r.admin === 'ok') parts.push('פריטי Windows נמחקו');
   if (r.admin === 'declined') parts.push('פריטי Windows לא נמחקו - לא אושרה הרשאת מנהל');
   if (r.admin === 'failed') parts.push('מחיקת פריטי Windows נכשלה');
-  if (r.failed) parts.push(`${r.failed} פריטים בשימוש ונשארו במקום - אפשר למחוק אותם בהפעלה הבאה`);
+  if (r.nobin) parts.push(`${r.nobin} לא נכנסו לסל המחזור - אפשר למחוק אותם לצמיתות`);
+  if (r.locked) parts.push(`${r.locked} בשימוש או חסומים - אפשר למחוק אותם בהפעלה הבאה`);
+  if (r.failed > (r.nobin || 0) + (r.locked || 0)) parts.push('יש פריטים שלא נמחקו - הסיבה ביומן, בהגדרות');
   if (r.freed) parts.push(`התפנו ${fmt(r.freed)}`);
   if (r.moved && !r.emptied) parts.push('כדי שהמקום יתפנה באמת, רוקן את סל המחזור');
-  toast(parts.join('. ') + '.', 12000);
+  return (parts.length ? parts.join('. ') : 'לא היה מה למחוק') + '.';
+}
+async function cleanIds(ids) {
+  if (S.cleaning) return;
+  let r; try { r = await window.rc.clean(ids); } catch (e) { r = { ok: false, err: 'הניקוי נכשל: ' + (e && e.message || e) }; }
+  if (r.cancelled) return;
+  if (r.ok) view = 'cards';
   await refresh();
+  toast(r.ok ? cleanSummary(r) : r.err || 'הניקוי נכשל', 12000);
 }
 
 /* the folder map lives in map.js */
@@ -294,7 +332,11 @@ function viewSettings() {
     h('label', { class: 'switch' }, login, 'להפעיל עם Windows (ברקע, ליד השעון)'),
     h('p', { class: 'sub' }, 'סגירת החלון משאירה את Reclaim ליד השעון, כדי שהסריקה השבועית וההתראות ימשיכו לעבוד.'),
     S.history.length ? h('h2', null, 'ניקויים אחרונים') : null,
-    ...S.history.slice(0, 8).map(r => h('p', { class: 'sub' }, when(r.at) + ' · לסל המחזור ' + fmt(r.moved) + (r.emptied ? ' · סל המחזור רוקן' : '') + (r.freed ? ' · התפנו ' + fmt(r.freed) : ''))),
+    ...S.history.slice(0, 8).map(r => h('p', { class: 'sub' }, when(r.at) + (r.moved || !r.erased ? ' · לסל המחזור ' + fmt(r.moved) : '') + (r.erased ? ' · נמחקו לצמיתות ' + fmt(r.erased) : '') + (r.failed ? ` · ${r.failed} לא נמחקו` : '') + (r.cut ? ` · נקטע באמצע (${r.done} מתוך ${r.of})` : r.stopped ? ` · נעצר (${r.done} מתוך ${r.of})` : '') + (r.emptied ? ' · סל המחזור רוקן' : '') + (r.freed ? ' · התפנו ' + fmt(r.freed) : ''))),
+    h('h2', null, 'יומן שגיאות'),
+    (S.log || []).length ? h('div', { class: 'list' }, ...S.log.slice(0, 20).map(x => h('div', { class: 'it' }, h('div', { style: 'flex:1;min-width:0' },
+      h('div', null, x.text), x.p ? h('div', { class: 'p' }, x.p) : null, h('div', { class: 'note' }, when(x.at), x.code || x.msg ? [' · ', h('bdi', null, [x.code, x.msg].filter(Boolean).join(' - '))] : null))))) : h('p', { class: 'sub' }, 'אין שגיאות. כאן תופיע הסיבה לכל קובץ שלא נמחק.'),
+    (S.log || []).length ? h('button', { class: 'btn', style: 'margin-top:12px', onclick: async () => { await window.rc.fsCopy(S.log.map(x => [new Date(x.at).toISOString(), x.why, x.code, x.msg, x.p].join('\t')).join('\r\n')); toast('היומן הועתק'); } }, icon('ti-copy'), 'העתק את היומן') : null,
     h('p', { class: 'sub', style: 'margin-top:28px' }, 'Reclaim ' + (S.version || '') + ' · נוצר ע״י אליאור מצליח סאסי'),
   ];
 }
@@ -306,13 +348,13 @@ async function refresh() { S = Object.assign(S, await window.rc.state()); render
 window.rc.onScanBusy(v => { S.scanning = v; if (tab === 'clean' && view === 'cards') render(); });
 window.rc.onScanDone(l => { S.last = l; S.disk = l.disk; if (!(tab === 'clean' && view === 'list')) render(); });
 window.rc.onScanError(e => toast('הסריקה נכשלה: ' + e));
-window.rc.onCleanBusy(v => { S.cleaning = v; });
-window.rc.onCleanProgress(p => { progress = `מנקה... ${p.done} מתוך ${p.of}`; });
+window.rc.onCleanBusy(v => { S.cleaning = v; cleanProg = null; saidPct = -1; if (tab === 'clean') render(); });
+window.rc.onCleanProgress(p => { cleanProg = p; const b = document.querySelector('.cleanprog'); if (b) fillCleanProg(b, p); sayCleaning(p); });
 window.rc.onDisk(d => { S.disk = d; });
 window.rc.onDeepBusy(v => { S.deepRunning = v; if (tab === 'clean' && view === 'cards') render(); });
 window.rc.onDeepProgress(p => {
   deepProg = p;
-  const old = document.querySelector('.prog');
+  const old = document.querySelector('.deepprog');
   if (old && tab === 'clean' && view === 'cards') old.replaceWith(viewProgress());
 });
 window.rc.onDeepDone(d => { S.deep = d; window.mapReset && window.mapReset(); if (!(tab === 'clean' && view === 'list')) render(); });
